@@ -12,46 +12,22 @@ product_version: "0.22.16"
 
 **English** · [简体中文](hardware-monitoring.zh-CN.md) · [Page guides](README.md)
 
-## 1. Purpose and entry point
+## 1. Enable monitoring in Managed devices
 
-Open **Configuration → Hardware monitoring (配置 → 硬件监控)** to configure the monitoring endpoints and credentials of power shelves and switch BMCs in PXEye. PXEye applies them to the already deployed NICo hardware-health service. hardware-health collects Redfish data and exposes Prometheus metrics at `/telemetry`. The page shows the collection status of every endpoint. It does not change the NICo installation itself: only the hardware-health configuration and the credential Secret are written.
+In **Device management → Managed devices**, select one or more power shelves or NVSwitch devices and choose **Enable monitoring**. Registration and import only save inventory. This workflow excludes compute servers and DPUs.
 
-## 2. Field values
+## 2. Check device details
 
-**Endpoint**
+Monitoring reuses the controller address and credentials over HTTPS on port 443. Each device needs a serial number and a unique controller MAC. Rack is optional. For a registered device, use **Address management** to fill in missing values or choose **Read device information** for a read-only lookup. If multiple MACs are returned, choose the controller management interface. After saving edits, select devices marked **Pending sync** and confirm synchronization.
 
-| Field | Meaning |
-|---|---|
-| Type | Power shelf, or switch BMC. |
-| IP | BMC address used for collection. |
-| Port | BMC HTTPS port. Defaults to 443. |
-| MAC | BMC MAC address. Required and unique across all endpoints; it identifies the endpoint in metrics. |
-| SN | Serial number, used as a label for identification. |
-| Rack | Rack identifier, exposed as the `rack_id` label and used by dashboard filters. |
-| Credential profile | The profile that supplies the BMC user name and password. |
+## 3. Apply and diagnose
 
-**Credential profile**
+1. Review additions, updates or removals. Unselected devices stay monitored. Correct any blocking issues and preview again.
+2. The first activation switches collection to PXEye-managed static endpoints and disables NICo API discovery, health reporting, log collection and leak detection. Cancel if other workloads depend on them. Changes can briefly interrupt collection during a rolling restart of the collector. Devices are not restarted.
+3. In **Configuration → Hardware monitoring**, select a count to filter the table. Open details for sample and failure counts. Applying configuration does not verify collection. For failures, check credentials and management connectivity. For unknown status, check service readiness and metric endpoints.
+4. Disable monitoring from Managed devices. Disabling the last device restores the previous collector configuration. **Deployment history** can restore an earlier device list without restoring old passwords. For legacy unlinked endpoints, history also offers a full return to the original configuration.
 
-| Field | Meaning |
-|---|---|
-| Name | Profile name referenced by endpoints. |
-| User name | BMC account used for collection. |
-| Password | Write-only: it is never shown again. It is stored in a cluster Secret and is not saved locally by PXEye. Leave it empty on edit to keep the stored value. |
-
-## 3. Actions
-
-1. **Save draft** stores the endpoints and profiles in PXEye without touching the cluster.
-2. **Preview changes** shows the difference between the draft and what is currently applied.
-3. **Apply** writes the configuration to hardware-health. Applying performs a rolling restart of the health Pod, so collection is briefly interrupted. Applying also switches off hardware-health's NICo API endpoint source and its health reporting, so that only the endpoints on this page are collected. Both are restored when monitoring is disabled.
-4. **Update credentials**: a changed password takes effect in about 60 seconds without a restart.
-5. **Collection status** is shown per endpoint:
-   - **Collecting (采集正常)**: the latest round succeeded.
-   - **Collection failed (采集失败)**: the latest round failed; check reachability, port, credentials and the BMC itself.
-   - **Waiting for first round (等待首轮采集)**: applied, no round has finished yet.
-   - **Unknown (未知)**: the status cannot be read, for example because hardware-health is unreachable.
-6. **Drift notice**: if something outside PXEye, such as `helm upgrade`, overwrote the configuration, the page warns that it differs from the last applied version. Apply again to restore it.
-7. **History and rollback** lists previous applied versions; choose one to roll back and apply it.
-8. **Disable monitoring** restores the original hardware-health configuration, including the NICo API endpoint source and health reporting that applying had switched off.
+PXEye reads the collector directly. Copy the cluster-internal address from **Site settings → Monitoring access** and configure Prometheus separately. Enabling monitoring creates no Service or ServiceMonitor.
 
 ## 4. Connect Prometheus
 
@@ -90,7 +66,7 @@ scrape_configs:
 
 ## 5. Grafana dashboards
 
-Download the dashboard JSON from the page (power shelf and switch BMC, each in English and Chinese). In Grafana choose **Dashboards → New → Import**, upload the file and select your Prometheus data source when asked. Dashboard filters use the `rack_id` and `endpoint_ip` labels.
+Download the dashboard JSON from **Site settings → Monitoring access** (power shelf and switch BMC, each in English and Chinese). In Grafana choose **Dashboards → New → Import**, upload the file and select your Prometheus data source when asked. Dashboard filters use the `rack_id` and `endpoint_ip` labels.
 
 ## 6. Metric dictionary
 
@@ -112,26 +88,3 @@ All hardware metrics are gauges named `carbide_hardware_health_<family>`. Status
 | `collector_fetch_failures_total` | Service | Counter of failed collections; alert on `increase(...) > 0`. |
 
 Sensor ranges (`reading_range`) are device ranges, not alert thresholds. A missing hardware metric should first be checked against the service-level metrics: it may be a collection failure rather than a hardware fault.
-
-## 7. Example
-
-All values are fictional. Create a credential profile `bmc-readonly` with user `monitor`. Add the endpoint:
-
-| Field | Value |
-|---|---|
-| Type | Power shelf |
-| IP / Port | 192.0.2.10 / 443 |
-| MAC | 02:00:00:00:00:01 |
-| SN | PS-EXAMPLE-01 |
-| Rack | rack-a |
-| Credential profile | bmc-readonly |
-
-Save the draft, preview, apply, and wait until the endpoint changes from "Waiting for first round" to "Collecting". Then import the power shelf dashboard in Grafana.
-
-## 8. Notes
-
-- Applying restarts the health Pod; schedule it outside periods where continuous data is required.
-- MAC must be unique; a duplicate blocks saving.
-- Passwords are never displayed or exported. Re-enter them if the Secret is lost.
-- Disabling monitoring restores the original configuration; endpoints configured here stop being collected.
-- Keep production addresses, serial numbers and credentials out of documents and tickets that leave the site.

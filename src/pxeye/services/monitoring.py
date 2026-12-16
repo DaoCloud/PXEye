@@ -20,6 +20,7 @@ import hashlib
 import ipaddress
 import json
 import re
+import secrets
 import threading
 import time
 import urllib.request
@@ -144,7 +145,7 @@ def normalize_endpoints(rows):
     for index, row in enumerate(rows):
         ident = "row-%d" % (index + 1)
 
-        def fail(field, message, ident=ident):
+        def fail(field, message):
             errors.append({"id": ident, "field": field, "message": message})
 
         if not isinstance(row, dict):
@@ -250,6 +251,7 @@ class HardwareMonitoring:
         self.wait_seconds = 90
         self.poll_seconds = 3
         self.state = self._load()
+        self.preview_key = secrets.token_bytes(32)
 
     # ---- configuration and local state ----------------------------------------------------
     def settings(self):
@@ -537,7 +539,7 @@ class HardwareMonitoring:
         except ClusterError as error:
             if error.code == 409:
                 raise MonitoringConflict(
-                    "hardware-health Deployment 在读取后被其他操作修改，未写入任何变更，请重试。"
+                    "hardware-health Deployment 在读取后被其他操作修改，未更新采集服务。请核对凭据后重试。"
                 ) from None
             raise
 
@@ -599,6 +601,8 @@ class HardwareMonitoring:
         annotation = (template.get("metadata", {}).get("annotations") or {}).get(ANNOTATION)
         if env_hash(self._current_managed(container)) != applied["env_hash"]:
             return {"detected": True, "reason": "运行中的受管环境变量与 PXEye 下发的不一致。"}
+        if self._projection(deployment, values, self._current_managed(container))[2]:
+            return {"detected": True, "reason": "采集服务凭据挂载与下发记录不一致。"}
         if annotation != str(applied.get("deployed_revision")):
             return {
                 "detected": True,
@@ -617,11 +621,14 @@ class HardwareMonitoring:
 
     def view(self):
         values = self.settings()
+        applied = self.state.get("applied") or {}
         base = {
             "enabled": values["enabled"],
             "target": self.target(),
             "revision": self.state["revision"],
             "endpoints": copy.deepcopy(self.state["endpoints"]),
+            "active": copy.deepcopy(applied.get("endpoints", [])),
+            "bindings": copy.deepcopy(self.state.get("bindings", {})),
             "profiles": [],
             "applied": self._applied_view(self.state.get("applied")),
             "drift": {"detected": False, "reason": ""},
@@ -637,6 +644,10 @@ class HardwareMonitoring:
         }
         if not values["enabled"]:
             return base
+        if base["active"]:
+            from pxeye.services.monitoring_devices import inventory_status
+
+            base["registered"] = inventory_status(self.app, base["active"])
         try:
             base["profiles"] = self._profile_rows(self._read_secret(values)[1])
         except (ClusterError, ValueError) as error:
@@ -682,17 +693,21 @@ class HardwareMonitoring:
                 ) + "无法读取 /telemetry，未能核对采集样本。"
         applied = self.state.get("applied") or {}
         rows, summary = self._classify(
-            self.state["endpoints"],
+            applied.get("endpoints") or [],
             applied.get("endpoints") or [],
             metrics,
             telemetry,
-            reachable,
+            reachable and telemetry is not None and bool(ready),
         )
         if reachable and not message:
             message = summary
         return {
             "checked_at": checked,
-            "health": {"reachable": reachable, "ready_replicas": ready, "message": message},
+            "health": {
+                "reachable": reachable and telemetry is not None,
+                "ready_replicas": ready,
+                "message": message,
+            },
             "endpoints": rows,
         }
 
@@ -752,19 +767,20 @@ class HardwareMonitoring:
                 sensed.get(key, 0) for key in keyset
             )
             row = {"id": item["id"], "ip": item["ip"], "mac": item["mac"], "metric_samples": count}
+            row["failures"] = bad
             if not reachable:
                 row.update(
-                    state="unknown", detail="hardware-health 服务指标不可访问，无法判断采集状态。"
+                    state="unknown", detail="未能确认采集服务就绪或读取指标，无法判断采集状态。"
                 )
             elif (item["mac"], item["ip"]) not in deployed:
                 row.update(state="pending", detail="该端点尚未下发到集群；请先预览并应用。")
-            elif count > 0 and stale and runs > 0:
+            elif count > 0 and stale:
                 detail = (
                     "最近一轮采集没有读到任何传感器，当前 %d 个样本是上次成功采集的残留" % count
                 )
                 if bad:
                     detail += "，累计 %d 次采集失败" % bad
-                detail += "。请核对凭据 profile 的用户名密码，以及到该 BMC 的网络。"
+                detail += "。请核对设备凭据与管理网络。"
                 row.update(state="failing", detail=detail)
             elif count > 0:
                 detail = "已采集 %d 个样本。" % count
@@ -777,7 +793,7 @@ class HardwareMonitoring:
                     detail += "，累计 %d 次采集失败" % bad
                 detail += (
                     "。服务指标不区分认证失败、网络不可达与超时；"
-                    "请核对凭据 profile 的用户名密码，以及 PXEye 所在集群到该 BMC 的网络。"
+                    "请核对设备凭据与采集服务到控制器的网络。"
                 )
                 row.update(state="failing", detail=detail)
             else:
@@ -822,7 +838,7 @@ class HardwareMonitoring:
                     {
                         "id": item["id"],
                         "field": "credentials_profile",
-                        "message": "凭据 profile “%s”不存在，请先在凭据页创建。" % profile,
+                        "message": "缺少凭据“%s”，请在纳管设备中核对并同步。" % profile,
                     }
                 )
             elif not known[profile]:
@@ -950,6 +966,8 @@ class HardwareMonitoring:
     # ---- apply / disable / rollback -------------------------------------------------------
     def _record(self, status, message, actor, entry, **fields):
         applied = dict(self.state.get("applied") or {})
+        if "bindings" in fields:
+            self.state["bindings"] = fields.pop("bindings")
         applied.update(
             revision=self.state["revision"],
             applied_at=time.time(),
@@ -968,18 +986,19 @@ class HardwareMonitoring:
                 "status": status,
                 "message": message,
                 "endpoints": copy.deepcopy(entry),
+                "bindings": dict(self.state.get("bindings", {})),
             }
         )
         self._save()
 
-    def _apply_current(self, actor):
+    def _apply_current(self, actor, bindings=None, deployment=None):
         values = self._require_enabled()
         endpoints, errors = normalize_endpoints(self.state["endpoints"])
         if not endpoints:
             raise ValueError("端点为空，无法下发；如需停止监控请使用“停用监控”。")
         secret, profiles = self._read_secret(values)
         if secret is None:
-            raise ValueError("尚未创建凭据 Secret；请先添加凭据 profile。")
+            raise ValueError("尚未创建采集凭据，请从纳管设备启用监控。")
         self._check_profiles(
             endpoints,
             {n: bool(r.get("username") and r.get("password")) for n, r in profiles.items()},
@@ -988,18 +1007,25 @@ class HardwareMonitoring:
         if errors:
             raise ValueError("；".join(e["message"] for e in errors[:3]))
         env = managed_env(endpoints, values["mount_path"])
-        deployment = self._deployment(values)
+        deployment = deployment or self._deployment(values)
+        from pxeye.services.monitoring_devices import guard
+
+        guard(self, values, deployment)
         if self.state.get("baseline") is None:
             self.state["baseline"] = self._snapshot(deployment, values)
             self._save()
         containers, volumes, changed = self._projection(deployment, values, env)
         revision = self.state["revision"]
         previous = self.state.get("applied") or {}
-        fields = {"env_hash": env_hash(env), "endpoints": copy.deepcopy(endpoints)}
+        fields = {
+            "bindings": bindings or {},
+            "env_hash": env_hash(env),
+            "endpoints": copy.deepcopy(endpoints),
+        }
         if not changed:
             self._record(
                 "applied",
-                "端点与受管环境变量未变化，Deployment 未修改、未重启；凭据变更约 60 秒内热加载。",
+                "端点与受管环境变量未变化，Deployment 未修改、未重启；凭据变更将在采集服务重新加载后生效。",
                 actor,
                 endpoints,
                 deployed_revision=previous.get("deployed_revision", revision),
@@ -1062,35 +1088,39 @@ class HardwareMonitoring:
             if baseline is None:
                 raise ValueError("尚未下发过监控配置，无需停用。")
             deployment = self._deployment(values)
+            from pxeye.services.monitoring_devices import guard
+
+            guard(self, values, deployment)
             containers, volumes, changed = self._restore_projection(deployment, values, baseline)
+            warning = ""
             if changed:
                 self._patch_deployment(values, deployment, containers, volumes, None)
                 try:
                     self._wait_ready(values)
-                except TimeoutError:
-                    raise ValueError(
-                        "已恢复原配置，但 hardware-health 未在 %d 秒内就绪；请查看 Pod 事件。"
-                        % self.wait_seconds
-                    ) from None
+                except (TimeoutError, ClusterError):
+                    warning = "已恢复原配置，但未确认采集服务就绪，请检查 Pod 状态。"
+            self.state["revision"] += 1
             self.state["applied"] = None
             self.state["baseline"] = None
+            self.state["bindings"] = {}
+            self.state["endpoints"] = []
             self._history(
                 {
                     "revision": self.state["revision"],
                     "applied_at": time.time(),
                     "actor": actor,
                     "endpoint_count": 0,
-                    "status": "disabled",
-                    "message": "已停用监控并恢复 Deployment 原有配置。",
+                    "status": "needs_attention" if warning else "disabled",
+                    "message": warning or "已停用监控并恢复 Deployment 原有配置。",
                     "endpoints": [],
                 }
             )
             self._save()
         return self.view() | {
             "result": {
-                "status": "disabled",
+                "status": "needs_attention" if warning else "disabled",
                 "restarted": changed,
-                "message": "已停用监控并恢复 Deployment 原有配置。",
+                "message": warning or "已停用监控并恢复 Deployment 原有配置。",
             }
         }
 
@@ -1120,10 +1150,15 @@ class HardwareMonitoring:
             self.state["endpoints"] = endpoints
             self.state["revision"] += 1
             self._save()
-            result = self._apply_current(actor)
+            result = self._apply_current(actor, row.get("bindings"))
         return self.view() | {"result": result}
 
     def command(self, action, body, actor):
+        if action in ("device-preview", "device-apply"):
+            from pxeye.services.monitoring_devices import selection
+
+            with self.lock:
+                return selection(self, body, actor, action == "device-apply")
         handlers = {
             "preview": lambda: self.preview(body),
             "save": lambda: self.save(body),

@@ -112,6 +112,7 @@ function equipmentMatches(row) {
         row.serial,
         row.name,
         row.registration?.bmc_ip,
+        row.registration?.bmc_mac,
         row.registration?.management_ip,
         ...row.ports.flatMap((p) => [
           p.mac_address,
@@ -200,7 +201,7 @@ function devicePage() {
           d.status !== "registered" &&
           !d.address_only,
       );
-  body += `<div class="equipment-batch-bar"><span>已选 ${selected} 台</span><div class="live-tools">${button("导出设备网卡列表", "eq-export-interfaces", false, exportable ? "" : "disabled")}${button("一键匹配", "planning-match", false, matchable ? "" : "disabled")}${button("更新 BMC 地址", "eq-batch-bmc", true, disabled)}${button("更新管理地址", "eq-batch-management", false, disabled)}${button("刷新设备详情", "eq-batch-refresh", false, disabled)}</div></div>`;
+  body += `<div class="equipment-batch-bar"><span>已选 ${selected} 台</span><div class="live-tools">${monBatchActions()}${button("导出设备网卡列表", "eq-export-interfaces", false, exportable ? "" : "disabled")}${button("一键匹配", "planning-match", false, matchable ? "" : "disabled")}${button("更新 BMC 地址", "eq-batch-bmc", true, disabled)}${button("更新管理地址", "eq-batch-management", false, disabled)}${button("刷新设备详情", "eq-batch-refresh", false, disabled)}</div></div>`;
   const rows = visible.map((d) => {
     const server = d.kind === "server" && !d.address_only,
       native = state.resources?.devices.find((x) => x.serial === d.serial);
@@ -236,7 +237,7 @@ function devicePage() {
             ),
           )}</details>`
         : ""
-    }</td><td>${equipmentManagementAddresses(d)}</td><td>${equipmentBmcAddresses(d, native)}</td><td>${badge(status)}</td><td>${esc(d.rack_id || "—")}</td><td><div class="device-row-actions">${button("地址管理", registered ? "eq-registration-edit" : "address-device", false, eqAttr(d.id))}${server ? button("系统配置", registered ? "eq-registration-plan" : "device-edit", false, eqAttr(registered ? d.id : d.legacy_id)) : registered || d.address_only ? "" : button("查看", "eq-detail", false, eqAttr(d.id))}</div></td><td>${equipmentOnline(d)}</td></tr>`;
+    }</td><td>${equipmentManagementAddresses(d)}</td><td>${equipmentBmcAddresses(d, native)}</td><td>${badge(status)}</td><td>${monDeviceCell(d)}</td><td>${esc(d.rack_id || "—")}</td><td><div class="device-row-actions">${button("地址管理", registered ? "eq-registration-edit" : "address-device", false, eqAttr(d.id))}${server ? button("系统配置", registered ? "eq-registration-plan" : "device-edit", false, eqAttr(registered ? d.id : d.legacy_id)) : registered || d.address_only ? "" : button("查看", "eq-detail", false, eqAttr(d.id))}</div></td><td>${equipmentOnline(d)}</td></tr>`;
   });
   return (
     body +
@@ -248,6 +249,7 @@ function devicePage() {
         "管理地址",
         "BMC 地址",
         "纳管状态",
+        "硬件监控",
         "机柜",
         "操作",
         "在线",
@@ -624,6 +626,13 @@ function registrationDialog(d) {
         'placeholder="已有的主机 IPv4"',
       ) +
       eqText("rack", "机柜", r.rack_id) +
+      eqText(
+        "controller-mac",
+        "控制器 MAC",
+        r.bmc_mac,
+        'placeholder="启用监控前填写或读取" list="controller-macs"',
+      ) +
+      '<datalist id="controller-macs"></datalist>' +
       '</div><details class="subsection"><summary>控制器凭据（' +
       (r.credential_present ? "已保存，留空保留" : "选填") +
       '）</summary><div class="live-editor-grid">' +
@@ -635,11 +644,9 @@ function registrationDialog(d) {
         'type="password" autocomplete="new-password"',
       ) +
       "</div></details>" +
-      (r.serial
-        ? ""
-        : '<div class="live-tools">' +
-          button("读取序列号", "eq-register-serial") +
-          '<span class="live-small">使用控制器凭据，只读查询 BMC / PMC。</span></div>') +
+      '<div class="live-tools" id="eq-read-identity">' +
+      button("读取设备信息", "eq-register-serial") +
+      '<span class="live-small">使用控制器凭据，只读查询 BMC / PMC。</span></div>' +
       registrationNote +
       eqError(),
     button("取消", "close") + button("保存", "eq-register", true),
@@ -648,9 +655,15 @@ function registrationDialog(d) {
   kind.disabled = Boolean(d);
   const update = () => {
     $("#eq-management").closest("label").hidden = kind.value !== "server";
+    const supported = ["switch", "power_shelf"].includes(kind.value);
+    $("#eq-controller-mac").closest("label").hidden = !supported;
+    $("#eq-read-identity").style.display = supported || !r.serial ? "" : "none";
   };
   const clearLookup = () => {
+    $("#eq-controller-mac").value = "";
+    $("#controller-macs").innerHTML = "";
     if (
+      !r.serial &&
       state.wizard?.readSerial &&
       $("#eq-serial").value === state.wizard.readSerial
     )
@@ -729,6 +742,7 @@ function registrationFields() {
       kind: $("#eq-kind").value,
       serial: $("#eq-serial").value,
       bmc_ip: $("#eq-ip").value,
+      bmc_mac: $("#eq-controller-mac").value,
       rack_id: $("#eq-rack").value,
       management_ip:
         $("#eq-kind").value === "server" ? $("#eq-management").value : "",
@@ -744,13 +758,30 @@ async function registrationReadSerial() {
   $("#resource-error").textContent = "";
   if (!w.registration.credential_present && !request.device.password)
     $("#eq-password").closest("details").open = true;
-  const { serial } = await api("/api/equipment/registration-serial", request);
+  const { serial, macs } = await api(
+    "/api/equipment/registration-serial",
+    request,
+  );
   if (state.wizard !== w) return;
   if (JSON.stringify(request) !== JSON.stringify(registrationFields()))
     throw Error("登记信息已变化，请重新读取。");
   w.readSerial = serial;
   $("#eq-serial").value = serial;
-  toast("已读取序列号，保存后生效");
+  if (macs) {
+    $("#controller-macs").innerHTML = macs
+      .map((m) => `<option value="${esc(m)}"></option>`)
+      .join("");
+    if (macs.length === 1) $("#eq-controller-mac").value = macs[0];
+    if (!$("#eq-controller-mac").value) {
+      $("#eq-controller-mac").focus();
+      return toast(
+        macs.length
+          ? "读取到多个 MAC，请选择控制器管理口。"
+          : "已读取序列号，请手动填写控制器 MAC。",
+      );
+    }
+  }
+  toast("已读取设备信息，保存后生效");
 }
 
 async function saveRegistration() {

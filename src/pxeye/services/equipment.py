@@ -689,6 +689,11 @@ class Equipment:
                     addresses.update(ip for ip in observed.get("addresses") or [] if ip)
         self.inventory_keys = (serials, frozenset(addresses))
         include_registrations(self.store, items)
+        from pxeye.services.monitoring_devices import endpoint_id
+
+        for item in items:
+            if item["kind"] in ("switch", "power_shelf") and not item.get("address_only"):
+                item["monitoring_id"] = endpoint_id(item["id"])
         endpoints = [
             a
             for a in snapshot["allocations"]

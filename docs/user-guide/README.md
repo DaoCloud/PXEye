@@ -14,7 +14,7 @@ Each main menu page has one guide explaining its purpose, field values and actio
 | Resources → Networks (资源 → 网络管理) | [Networks](network-management.md) | Subnet creation, reservations and DHCP prerequisites |
 | Configuration → Installation profiles (配置 → 安装方案) | [Installation profiles](installation-profiles.md) | OS, disks, login defaults and first-boot text files |
 | Configuration → Site settings (配置 → 站点设置) | [Site settings](site-settings.md) | Connections, storage and installation concurrency |
-| Configuration → Hardware monitoring (配置 → 硬件监控) | [Hardware monitoring](hardware-monitoring.md) | Power shelf and switch BMC endpoints, credentials and metrics |
+| Configuration → Hardware monitoring (配置 → 硬件监控) | [Hardware monitoring](hardware-monitoring.md) | Enable monitoring, diagnose collection and connect dashboards |
 | Configuration → NICo cluster | [NICo cluster](nico-cluster.md) | Online/offline Helm deployment, service status and site connection |
 
 ## Writing conventions

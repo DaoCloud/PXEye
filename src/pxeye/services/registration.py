@@ -29,15 +29,21 @@ def template():
 
 
 def normalize(values):
-    if not isinstance(values, dict) or set(values) - set(FIELDS):
+    if not isinstance(values, dict) or set(values) - set(FIELDS) - {"bmc_mac"}:
         raise ValueError("设备登记字段无效。")
     row = {}
-    for key in FIELDS:
+    for key in (*FIELDS, "bmc_mac"):
         value = values.get(key, "")
         if not isinstance(value, str) or len(value) > 128 or any(ord(c) < 32 for c in value):
             raise ValueError("字段过长或包含控制字符。")
         row[key] = value if key == "password" else value.strip()
     row["kind"] = KINDS.get(row["kind"], row["kind"].lower())
+    row["bmc_mac"] = row["bmc_mac"].lower().replace("-", ":")
+    if row["bmc_mac"] and (
+        not re.fullmatch(r"(?:[a-f0-9]{2}:){5}[a-f0-9]{2}", row["bmc_mac"])
+        or row["bmc_mac"] in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff")
+    ):
+        raise ValueError("控制器 MAC 格式无效。")
     if row["kind"] not in KINDS.values():
         raise ValueError("设备类型请填写计算服务器、NVSwitch、电源框或 DPU。")
     if row["serial"] and not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", row["serial"]):
@@ -72,6 +78,7 @@ def public(row):
         k: row[k] for k in ("kind", "serial", "bmc_ip", "management_ip", "rack_id", "revision")
     } | {
         "credential_present": bool(row.get("secret")),
+        "bmc_mac": row.get("bmc_mac", ""),
     }
 
 
@@ -128,7 +135,12 @@ def read_serial(equipment, body):
         raise ValueError("控制器返回的设备类型与所选类型不一致。")
     if row["serial"] and row["serial"] != identity["serial"]:
         raise ValueError("控制器返回的序列号与填写值不一致，请核对。")
-    return {"serial": normalize(dict(row, serial=identity["serial"]))["serial"]}
+    result = {"serial": normalize(dict(row, serial=identity["serial"]))["serial"]}
+    if row["kind"] in ("switch", "power_shelf"):
+        result["macs"] = identity.get("manager_macs", [])
+        if row["bmc_mac"] and result["macs"] and row["bmc_mac"] not in result["macs"]:
+            raise ValueError("设备返回的控制器 MAC 与填写值不一致，请核对。")
+    return result
 
 
 def start_plan(db, adapter, body, http):

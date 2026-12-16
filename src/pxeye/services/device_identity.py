@@ -137,7 +137,7 @@ def members(read, path, limit, label, *, skip_not_found=False):
 
 
 def read_registration_identity(adapter, address, credential):
-    """Read only Chassis and, when needed, Systems within one shared deadline."""
+    """Read chassis identity, controller MACs or system identity within one shared deadline."""
 
     def read(path):
         return adapter.redfish_read(address, path, credential)
@@ -154,6 +154,10 @@ def read_registration_identity(adapter, address, credential):
             chassis = []
         result = classify_chassis(chassis)
         if result["kind"] != "unknown":
+            try:
+                result["manager_macs"] = manager_macs(read)
+            except (RedfishRequestError, ValueError, KeyError, TypeError, AttributeError):
+                result["manager_macs"] = []
             return result
         return classify_device(chassis, members(read, "/redfish/v1/Systems", 16, "System"))
     finally:
