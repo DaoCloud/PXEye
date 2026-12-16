@@ -39,6 +39,7 @@ PXEye 公开项目文档均提供内容对应的中英文版本。首次使用�
 | 资源 → 网络管理 | [Read](user-guide/network-management.md) | [阅读](user-guide/network-management.zh-CN.md) |
 | 配置 → 安装方案 | [Read](user-guide/installation-profiles.md) | [阅读](user-guide/installation-profiles.zh-CN.md) |
 | 配置 → 站点设置 | [Read](user-guide/site-settings.md) | [阅读](user-guide/site-settings.zh-CN.md) |
+| 配置 → 硬件监控 | [Read](user-guide/hardware-monitoring.md) | [阅读](user-guide/hardware-monitoring.zh-CN.md) |
 | 配置 → NICo 集群 | [Read](user-guide/nico-cluster.md) | [阅读](user-guide/nico-cluster.zh-CN.md) |
 
 ## 项目维护

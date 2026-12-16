@@ -14,6 +14,15 @@ class CommandRoutes:
         }
         if path in deployment_actions:
             return self.respond(202, deployment_actions[path](body))
+        if path.startswith("/api/monitoring/"):
+            return self.respond(
+                200,
+                self.app.monitoring.command(
+                    path.removeprefix("/api/monitoring/"),
+                    body,
+                    "operator@" + self.client_address[0],
+                ),
+            )
         if (
             path not in ("/api/site", "/api/logout")
             and not self.app.readiness()["business_available"]

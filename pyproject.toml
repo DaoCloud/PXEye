@@ -24,7 +24,7 @@ pxeye-render-nico = "pxeye.deployment.renderer:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-pxeye = ["web/*.html", "web/*.js", "web/*.css", "web/*.svg", "web/*.xlsx", "web/shared/*.js", "web/pages/*.js", "web/icons/*"]
+pxeye = ["web/*.html", "web/*.js", "web/*.css", "web/*.svg", "web/*.xlsx", "web/shared/*.js", "web/pages/*.js", "web/icons/*", "web/dashboards/*.json"]
 
 [tool.ruff]
 line-length = 100

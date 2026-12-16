@@ -14,6 +14,9 @@ from pxeye.common import atomic_json
 class ClusterError(ValueError):
     """A credential-safe Kubernetes failure suitable for the operator."""
 
+    # HTTP status of the Kubernetes API answer, when the failure came from one.
+    code = None
+
 
 class CurrentCluster:
     def __init__(self, settings, directory):
@@ -65,10 +68,11 @@ class CurrentCluster:
             if error.code == 404:
                 return None
             if error.code == 403:
-                raise ClusterError(
-                    "集群访问被拒绝，请检查 PXEye ServiceAccount 的 RBAC 权限。"
-                ) from None
-            raise ClusterError(f"Kubernetes API 返回 HTTP {error.code}。") from None
+                failure = ClusterError("集群访问被拒绝，请检查 PXEye ServiceAccount 的 RBAC 权限。")
+            else:
+                failure = ClusterError(f"Kubernetes API 返回 HTTP {error.code}。")
+            failure.code = error.code
+            raise failure from None
         except (OSError, ValueError):
             raise ClusterError("无法读取当前 Kubernetes API，请检查服务账户和集群连接。") from None
 
@@ -92,12 +96,20 @@ class CurrentCluster:
         row = self.request(self.path(resource, namespace or self.namespace))
         return (row or {}).get("items", [])
 
-    def patch(self, resource, name, body, namespace=None):
+    def create(self, resource, body, namespace=None):
+        """POST a new object to the resource collection; an existing name raises HTTP 409."""
+        return self.request(
+            self.path(resource, namespace or self.namespace), body, method="POST"
+        )
+
+    def patch(
+        self, resource, name, body, namespace=None, content_type="application/merge-patch+json"
+    ):
         return self.request(
             self.path(resource, namespace or self.namespace, name),
             body,
             method="PATCH",
-            content_type="application/merge-patch+json",
+            content_type=content_type,
         )
 
     def delete(self, resource, name, namespace=None):

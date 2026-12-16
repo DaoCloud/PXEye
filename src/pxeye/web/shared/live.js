@@ -19,12 +19,13 @@ const labels = {
   profiles: "安装方案",
   site: "站点设置",
   nico: "NICo 集群",
+  monitoring: "硬件监控",
 };
 const groups = [
   ["总览", ["topology"]],
   ["装机", ["tasks"]],
   ["资源", ["devices", "localInventory", "instances", "os", "network"]],
-  ["配置", ["profiles", "site", "nico"]],
+  ["配置", ["profiles", "site", "nico", "monitoring"]],
 ];
 const statuses = {
   queued: "待执行",
@@ -58,7 +59,7 @@ const installModeLabel = (mode) => (mode === "http" ? "HTTP 引导装机（PXEye
 const httpModeSite = () => state.readiness?.install_mode === "http";
 // Pages that stay usable without a connected NICo Core.
 const coreFreePage = (id) =>
-  ["nico", "site"].includes(id) || (id === "localInventory" && httpModeSite());
+  ["nico", "site", "monitoring"].includes(id) || (id === "localInventory" && httpModeSite());
 let state = {
   page: "topology",
   resources: null,
@@ -271,7 +272,7 @@ async function load() {
   );
   if (["topology", "network", "instances", "devices", "localInventory"].includes(state.page))
     await refreshPage(state.page);
-  if (["nico", "site"].includes(state.page)) await refreshPage(state.page);
+  if (["nico", "site", "monitoring"].includes(state.page)) await refreshPage(state.page);
 }
 async function refreshPage(page = state.page) {
   const sections = {
@@ -285,6 +286,7 @@ async function refreshPage(page = state.page) {
     network: ["network", "equipment"],
     site: ["site"],
     nico: ["nico"],
+    monitoring: ["monitoring"],
   };
   await Promise.allSettled(
     (sections[page] || []).map((key) => readSection(key, sectionReads[key])),
@@ -722,6 +724,7 @@ function render() {
       profiles: ["profiles"],
       network: ["network", "equipment"],
       site: ["site"],
+      monitoring: ["monitoring"],
     }[state.page] || [];
   const errors = keys
     .filter((key) => state.readErrors?.[key])

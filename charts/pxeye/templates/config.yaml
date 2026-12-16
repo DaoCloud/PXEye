@@ -1,11 +1,13 @@
 {{- if .Values.components.pxeye.enabled }}
 {{- $bootstrap := default (dict) .Values.siteBootstrap }}
 {{- $bootNetwork := default (dict) .Values.siteBootNetwork }}
+{{- $monitoring := default (dict) .Values.monitoring }}
 {{- $bootstrapNamespace := default .Release.Namespace $bootstrap.namespace }}
 {{- $connection := dict "namespace" $bootstrapNamespace "client_secret" (default "" $bootstrap.clientSecret) "client_cert_key" (default "tls.crt" $bootstrap.clientCertKey) "client_private_key" (default "tls.key" $bootstrap.clientPrivateKey) "ca_secret" (default "" $bootstrap.caSecret) "ca_key" (default "tls.crt" $bootstrap.caKey) "site_initializer_secret" (default "" $bootstrap.siteInitializerSecret) "pxe_internal_url" (default "" $bootstrap.pxeInternalUrl) }}
 {{- $siteBootstrap := dict "enabled" (default false $bootstrap.enabled) "site_name" (default "PXEye" $bootstrap.siteName) "core_url" (default "" $bootstrap.coreUrl) "connection" $connection }}
 {{- $siteConfig := dict "site" (dict "name" (default "PXEye" $bootstrap.siteName) "namespace" .Release.Namespace "deployment" .Release.Name) "core_url" "" "nico_deployment" (dict "enabled" .Values.nico.enabled "namespace" .Release.Namespace "allow_cluster_resources" .Values.nico.allowClusterResources "bundles_directory" "/nico-bundles") "site_bootstrap" $siteBootstrap "site_boot_network" (dict "namespace" (default .Release.Namespace $bootNetwork.namespace)) }}
 {{- $_ := set $siteConfig "os_library" (dict "directory" "/materials" "sources" (list (dict "id" "onsite" "name" "Server ISO directory" "directory" "/iso-sources"))) }}
+{{- $_ := set $siteConfig "monitoring" (dict "enabled" (ne (toString $monitoring.enabled) "false") "namespace" (default "" $monitoring.namespace) "deployment" (default "nico-nico-hardware-health" $monitoring.deployment) "service" (default "nico-nico-hardware-health" $monitoring.service) "port" (default 9009 $monitoring.port) "secret" (default "pxeye-health-bmc-credentials" $monitoring.secret) "mount_path" (default "/run/secrets/pxeye-monitoring" (default $monitoring.mount_path $monitoring.mountPath))) }}
 {{- $policy := default (dict) .Values.sitePolicy }}
 {{- $_ := set $siteConfig "site_policy" (dict "forbid_site_explorer" (default false $policy.forbidSiteExplorer) "forbid_nico_mode" (default false $policy.forbidNicoMode) "require_explicit_mode" (default false $policy.requireExplicitMode)) }}
 {{- if .Values.installMode }}{{ $_ := set $siteConfig "install_mode" .Values.installMode }}{{ end }}

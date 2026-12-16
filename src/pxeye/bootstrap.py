@@ -33,6 +33,7 @@ from pxeye.services.instances import Instances
 from pxeye.services.current_systems import CurrentSystems
 from pxeye.services.equipment import Equipment
 from pxeye.services.addresses import ManagementAddresses
+from pxeye.services.monitoring import HardwareMonitoring
 from pxeye.services.site_boot_network import SiteBootNetwork
 from pxeye.services.site_explorer import SiteExplorer
 from pxeye.services.site_credentials import SiteCredentials
@@ -91,6 +92,7 @@ class Application:
         self.nico_deployment = NicoDeployment(self)
         self._restore_site_initializer_source()
         self.site_boot_network = SiteBootNetwork(self)
+        self.monitoring = HardwareMonitoring(self)
         self.site_explorer = SiteExplorer(self)
         self.executor.discovery_status = self.site_explorer.view
         self.site_credentials = SiteCredentials(self)
