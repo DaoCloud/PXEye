@@ -709,6 +709,9 @@ class HardwareMonitoring:
         a timeout look the same, so a silent endpoint is reported as ``failing`` only.
         """
         samples, iterations, failures, active = {}, {}, {}, None
+        # Telemetry keeps the last readings after a failed pass; the sensor collector's
+        # ``monitored_entities`` drops to 0 when its latest pass read nothing.
+        sensed = {}
 
         def keys(labels):
             """One identity per series, so a sample is never counted twice."""
@@ -723,6 +726,12 @@ class HardwareMonitoring:
         for name, labels, value in parse_samples(metrics or ""):
             if name.endswith("_active_endpoints"):
                 active = value
+            if (
+                name.endswith("_monitored_entities")
+                and labels.get("collector_type") == "sensor_collector"
+            ):
+                for key in keys(labels):
+                    sensed[key] = sensed.get(key, 0) + value
             for suffix, table in (
                 ("_collector_iteration_seconds_count", iterations),
                 ("_collector_fetch_failures_total", failures),
@@ -739,6 +748,9 @@ class HardwareMonitoring:
             count = int(sum(samples.get(key, 0) for key in keyset))
             runs = sum(iterations.get(key, 0) for key in keyset)
             bad = int(sum(failures.get(key, 0) for key in keyset))
+            stale = any(key in sensed for key in keyset) and not any(
+                sensed.get(key, 0) for key in keyset
+            )
             row = {"id": item["id"], "ip": item["ip"], "mac": item["mac"], "metric_samples": count}
             if not reachable:
                 row.update(
@@ -746,6 +758,14 @@ class HardwareMonitoring:
                 )
             elif (item["mac"], item["ip"]) not in deployed:
                 row.update(state="pending", detail="该端点尚未下发到集群；请先预览并应用。")
+            elif count > 0 and stale and runs > 0:
+                detail = (
+                    "最近一轮采集没有读到任何传感器，当前 %d 个样本是上次成功采集的残留" % count
+                )
+                if bad:
+                    detail += "，累计 %d 次采集失败" % bad
+                detail += "。请核对凭据 profile 的用户名密码，以及到该 BMC 的网络。"
+                row.update(state="failing", detail=detail)
             elif count > 0:
                 detail = "已采集 %d 个样本。" % count
                 if bad:

@@ -628,6 +628,17 @@ class StatusTests(Base):
         self.assertEqual(states["sw9"]["state"], "pending")
         self.assertIn("尚未下发", states["sw9"]["detail"])
 
+    def test_stale_samples_after_failed_pass_are_failing(self):
+        # Telemetry keeps the last readings; the sensor collector reports 0 entities.
+        metrics = self.METRICS + (
+            '\ncarbide_hardware_health_monitored_entities{collector_type="sensor_collector",'
+            'endpoint_key="02:00:00:00:00:01",rack_id="rack-01"} 0\n'
+        )
+        self.prepare({"metrics": metrics, "telemetry": self.TELEMETRY})
+        states = {row["id"]: row for row in self.svc.status()["endpoints"]}
+        self.assertEqual(states["ps1"]["state"], "failing")
+        self.assertIn("残留", states["ps1"]["detail"])
+
     def test_unreachable_service_is_unknown(self):
         self.prepare({"metrics": OSError("down"), "telemetry": OSError("down")})
         result = self.svc.status()

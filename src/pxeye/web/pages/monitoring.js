@@ -623,7 +623,9 @@ registerActions(
       monConfirmDialog("apply");
     } else if (action === "mon-disable") monConfirmDialog("disable");
     else if (action === "mon-rollback")
-      monConfirmDialog("rollback", { revision: target.dataset.revision });
+      monConfirmDialog("rollback", {
+        revision: Number(target.dataset.revision),
+      });
     else if (action === "mon-confirm") {
       const w = state.wizard;
       const label = {
