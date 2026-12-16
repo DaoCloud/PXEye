@@ -223,6 +223,10 @@ spec:
         ports:
         - name: http
           containerPort: 8080
+        {{- if (default (dict) .Values.bootService).enabled }}
+        - name: boot
+          containerPort: {{ .Values.bootService.containerPort | default 8081 }}
+        {{- end }}
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -230,6 +234,12 @@ spec:
             drop:
             - ALL
         env:
+        {{- if (default (dict) .Values.bootService).enabled }}
+        - name: BOOT_SERVICE_PORT
+          value: {{ .Values.bootService.containerPort | default 8081 | quote }}
+        - name: BOOT_SERVICE_PUBLIC_BASE_URL
+          value: {{ required "Set bootService.publicBaseUrl when bootService.enabled" .Values.bootService.publicBaseUrl | quote }}
+        {{- end }}
         - name: POD_NAMESPACE
           valueFrom:
             fieldRef:
@@ -326,4 +336,31 @@ spec:
     {{- if eq .Values.service.type "NodePort" }}
     nodePort: {{ .Values.service.nodePort }}
     {{- end }}
+{{- if (default (dict) .Values.bootService).enabled }}
+{{- $boot := .Values.bootService }}
+{{- $bootService := default (dict) $boot.service }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-boot
+  namespace: {{ .Release.Namespace }}
+  {{- with $bootService.annotations }}
+  annotations: {{ toJson . }}
+  {{- end }}
+spec:
+  type: '{{ default "ClusterIP" $bootService.type }}'
+  {{- if and (has (default "ClusterIP" $bootService.type) (list "LoadBalancer" "NodePort")) (default "" $bootService.externalTrafficPolicy) }}
+  externalTrafficPolicy: {{ $bootService.externalTrafficPolicy }}
+  {{- end }}
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+  - name: boot
+    port: {{ default 8081 $bootService.port }}
+    targetPort: boot
+    {{- if and (eq (default "ClusterIP" $bootService.type) "NodePort") $bootService.nodePort }}
+    nodePort: {{ $bootService.nodePort }}
+    {{- end }}
+{{- end }}
 {{- end }}

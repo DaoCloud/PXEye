@@ -9,6 +9,7 @@ import uuid
 from pxeye.clients.process import run
 from pxeye.common import sha
 from pxeye.common import atomic_json, digest
+from pxeye.services.os_library import os_revision
 
 
 class DeviceConfig:
@@ -236,10 +237,65 @@ class DeviceConfig:
         )
         intent["login_ref"] = key
 
+    def validate_local_networks(self, bindings, row):
+        """HTTP mode: validate the planned static addressing on the device itself.
+
+        No NICo segment list exists, so a ``network_bindings`` value (a NICo network id) is not
+        resolved; only the MAC it names must still be one of this device's interfaces.
+        """
+        from pxeye.installation import local_inventory
+
+        nics = row.get("interfaces", [])
+        macs = {n.get("mac_address", "").lower() for n in nics}
+        if any(mac.lower() not in macs for mac in bindings):
+            raise ValueError("网卡 MAC 已变化。")
+        host_roles = (None, "host", "unspecified", 0, 1)
+        observed = {
+            m.lower()
+            for m in (local_inventory.get(self.adapter, row.get("chassis_serial_number", "")) or {}).get(
+                "host_macs"
+            )
+            or []
+        }
+        for nic in nics:
+            mac = nic.get("mac_address", "").lower()
+            if nic.get("primary") is True:
+                if nic.get("role") not in host_roles or not mac:
+                    raise ValueError("主启动 MAC 必须是本设备的主机网口。")
+                if observed and mac not in observed:
+                    raise ValueError(
+                        "主启动 MAC %s 不在登记时读取到的主机网口中；请从设备网卡列表选择，或重新登记读取。" % mac
+                    )
+            if not nic.get("fixed_ip"):
+                continue
+            is_bmc = nic.get("role") in ("host_bmc", 4)
+            try:
+                address = ipaddress.IPv4Address(nic["fixed_ip"])
+                mask = nic.get("fixed_mask")
+                if not mask and not is_bmc:
+                    raise ValueError("请填写掩码。")
+                network = ipaddress.IPv4Network("%s/%s" % (address, mask), strict=False) if mask else None
+                if network is not None and address in (
+                    network.network_address,
+                    network.broadcast_address,
+                ) and network.prefixlen < 31:
+                    raise ValueError("网卡IP不能使用网络或广播地址。")
+                gateway = nic.get("fixed_gateway")
+                if gateway:
+                    gw = ipaddress.IPv4Address(gateway)
+                    if network is None or gw not in network or gw == address:
+                        raise ValueError("网关必须与网卡IP在同一子网且不能等于网卡IP。")
+            except ipaddress.AddressValueError:
+                raise ValueError("网卡IP或网关不是有效 IPv4 地址（" + mac + "）。") from None
+            except ValueError as error:
+                raise ValueError("网卡 %s 的静态网络无效：%s" % (mac, error)) from None
+
     def validate_networks(self, bindings, row, *, networks=None):
         # References constrain declarations; they do not configure the physical switch.
         if not isinstance(bindings, dict):
             raise ValueError("网卡网络引用格式无效。")
+        if networks is None and self._http_mode():
+            return self.validate_local_networks(bindings, row)
         networks = {n["id"]: n for n in (self.resources.networks() if networks is None else networks)}
         nics = {n.get("mac_address", "").lower(): n for n in row.get("interfaces", [])}
         for mac, key in bindings.items():
@@ -270,6 +326,11 @@ class DeviceConfig:
                 ]
                 if nic.get("fixed_gateway") and nic["fixed_gateway"] not in gateways:
                     raise ValueError("网卡网关与所选子网不同。")
+
+    def _http_mode(self):
+        from pxeye.services import install_mode
+
+        return install_mode.snapshot(self.adapter)["mode"] == "http"
 
     def public(self, serial):
         row = self.get(serial)
@@ -329,6 +390,15 @@ class DeviceConfig:
         if row is None:
             raise ValueError("设备声明已变化。")
         self.validate_networks(intent.get("network_bindings", {}), row)
+        if self._http_mode():
+            boot = (device.get("boot_mac") or "").lower()
+            hosts = {
+                n.get("mac_address", "").lower()
+                for n in row.get("interfaces", [])
+                if n.get("role") in (None, "host", "unspecified", 0, 1)
+            }
+            if boot not in hosts:
+                raise ValueError("主启动 MAC 不属于该设备的主机网口，请在设备规划中重新选择。")
         if intent.get("profile_id") != device.get("first_install_profile"):
             raise ValueError("任务方案与设备保存的方案不同，请先更新设备规划。")
         from pxeye.services.profiles import InstallProfiles
@@ -386,9 +456,12 @@ class DeviceConfig:
             ).exists()
         ):
             os_record = library.compatible_os(values["os_id"], profile)
-            plan.update(os_revision=digest(os_record), os_id=os_record["id"])
+            plan.update(os_revision=os_revision(os_record), os_id=os_record["id"])
             device.update(
                 os_id=os_record["id"],
                 os_release=os_record["os_release"],
-                materials=copy.deepcopy(os_record["materials"]),
+                materials=copy.deepcopy(
+                    # http-scope boot files have no NICo URL; native checks must not see them.
+                    [m for m in os_record["materials"] if m.get("scope") != "http"]
+                ),
             )

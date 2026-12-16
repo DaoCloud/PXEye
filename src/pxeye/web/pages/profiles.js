@@ -410,22 +410,45 @@ function installIntentEditor(intent, profiles, os) {
       ]),
     );
   state.wizard.intentModes = { ...modes };
-  const control = (k, id, label, content) =>
-    `<div><label>${label}<select class="input" id="mode-${k}"><option value="inherit" ${modes[k] === "inherit" ? "selected" : ""}>继承所选方案</option><option value="override" ${modes[k] === "override" ? "selected" : ""}>为此设备设置</option></select></label><div id="override-${k}">${content}</div><span class="live-small" id="source-${k}"></span></div>`;
-  return `<section class="subsection" id="install-intent-section"><h3>安装配置</h3><input id="intent-enable" type="checkbox" checked hidden><div class="live-editor-grid">${inputField("intent-hostname", "主机名", intent.hostname || "")}${selectField("intent-profile", "当前安装方案", [["", "请选择安装方案"], ...profiles.map((p) => [p.id, p.name + " · v" + (p.version || 1)])], intent.profile_id || "")}${selectField("intent-disk", "下次安装系统盘", [["", state.wizard.row?.instance_id ? "沿用当前系统盘" : "使用所选方案的选盘规则"], ...(state.wizard.row?.disks || []).map((d) => [d.serial, d.model + " / " + d.serial]), ...(intent.disk_serial && !(state.wizard.row?.disks || []).some((d) => d.serial === intent.disk_serial) ? [[intent.disk_serial, intent.disk_serial + "（执行前重新核对）"]] : [])], intent.disk_serial || "")}</div><div class="live-note" id="intent-profile-summary">请选择安装方案。</div><span class="live-small" id="intent-disk-rule"></span><details><summary>设备覆盖设置</summary><div class="live-editor-grid">${control("os_id", "intent-os", "目标 OS", selectField("intent-os", "设备 OS", [["", "稍后选择"], ...os.map((o) => [o.id, o.name])], intent.os_id || ""))}${control("username", "intent-user", "OS 登录用户名", inputField("intent-user", "设备 OS 用户名", intent.username || ""))}${control(
-    "login_mode",
-    "intent-mode",
-    "登录方式",
-    selectField(
-      "intent-mode",
-      "设备登录方式",
-      [
-        ["password", "SSH密码登录"],
-        ["key", "SSH公钥登录"],
-      ],
-      intent.login_mode || "password",
-    ),
-  )}${control("credential", "intent-password", "OS 密码", inputField("intent-password", intent.password_present ? "设备密码（留空保留）" : "设备密码", "", 'type="password" autocomplete="new-password"'))}${control("authorized_keys", "intent-keys", "用户公钥", multiline("intent-keys", "设备公钥（替换方案用户公钥）", intent.authorized_keys))}</div></details><p class="live-small">保存后在下次安装生效。留空时首次安装按方案规则选盘，重装沿用当前系统盘；选择其他盘会在安装核对时明确显示。</p><div id="intent-conflicts" class="live-error"></div></section>`;
+  const control = (key, label, content) =>
+    `<div>${selectField("mode-" + key, label, [
+      ["inherit", "使用方案默认值"],
+      ["override", "自定义"],
+    ], modes[key])}<div id="override-${key}">${content}</div><span class="live-small" id="source-${key}"></span></div>`;
+  const row = state.wizard.row;
+  const disks = (row?.disks || []).map((d) => [d.serial, d.model + " / " + d.serial]);
+  if (intent.disk_serial && !disks.some(([serial]) => serial === intent.disk_serial))
+    disks.push([intent.disk_serial, intent.disk_serial + "（装机前核对）"]);
+  const diskDefault = httpModeSite()
+    ? "请选择系统盘"
+    : row?.instance_id ? "沿用当前系统盘" : "按安装方案自动选择";
+  const diskHelp = httpModeSite()
+    ? "装机前会核对系统盘序列号，确保与设备规划一致。"
+    : "未指定系统盘时，首次装机按方案自动选盘，重装沿用当前系统盘。";
+  return `<section class="subsection" id="install-intent-section">
+    <h3>安装配置</h3>
+    <input id="intent-enable" type="checkbox" checked hidden>
+    <div class="live-editor-grid">
+      ${inputField("intent-hostname", "主机名", intent.hostname || "")}
+      ${selectField("intent-profile", "安装方案", [["", "请选择安装方案"], ...profiles.map((p) => [p.id, p.name + " · v" + (p.version || 1)])], intent.profile_id || "")}
+      <div class="plan-disk">${selectField("intent-disk", "系统盘", [["", diskDefault], ...disks], intent.disk_serial || "")}
+        <details><summary>选盘说明</summary><span class="live-small" id="intent-disk-rule">${diskHelp}</span></details>
+      </div>
+    </div>
+    <div class="plan-summary" id="intent-profile-summary" aria-live="polite"></div>
+    <details>
+      <summary>自定义安装参数</summary>
+      <p class="live-small">默认使用安装方案中的配置，也可以为当前设备单独设置。</p>
+      <div class="live-editor-grid">
+        ${control("os_id", "操作系统", selectField("intent-os", "设备操作系统", [["", "稍后选择"], ...os.map((o) => [o.id, o.name])], intent.os_id || ""))}
+        ${control("username", "登录用户", inputField("intent-user", "用户名", intent.username || ""))}
+        ${control("login_mode", "登录方式", selectField("intent-mode", "SSH 登录方式", [["password", "SSH 密码"], ["key", "SSH 公钥"]], intent.login_mode || "password"))}
+        ${control("credential", "登录密码", inputField("intent-password", intent.password_present ? "密码（留空保留）" : "密码", "", 'type="password" autocomplete="new-password"'))}
+        ${control("authorized_keys", "用户公钥", multiline("intent-keys", "公钥（替换方案中的用户公钥）", intent.authorized_keys))}
+      </div>
+    </details>
+    <div id="intent-conflicts" class="live-error"></div>
+  </section>`;
 }
 function refreshIntentDefaults() {
   if (!$("#intent-profile")) return;
@@ -440,20 +463,24 @@ function refreshIntentDefaults() {
     authorized_keys: [],
     os_id: "",
   };
-  const profileName = p ? `${p.name} · v${p.version || 1}` : "未选择方案";
   const osName =
     state.osLibrary?.operating_systems.find((o) => o.id === s.os_id)?.name ||
-    s.os_id ||
-    "未设置 OS";
-  const loginName = s.login_mode === "key" ? "SSH 公钥登录" : "SSH 密码登录";
+    p?.os_release || s.os_id || "未设置";
+  const loginName = s.login_mode === "key" ? "SSH 公钥" : "SSH 密码";
   const summary = $("#intent-profile-summary");
-  if (summary)
-    summary.textContent = p
-      ? `当前引用：${profileName}；${osName}；OS 用户 ${s.username || "未设置"}；${loginName}。`
-      : "请选择安装方案后再配置设备覆盖。";
-  const diskHint = $("#intent-disk-rule");
-  if (diskHint)
-    diskHint.textContent = p?.disk_selection || "选择方案后使用其系统盘规则";
+  if (summary) {
+    const diskPolicy = httpModeSite()
+      ? "按序列号指定"
+      : p?.disk_selection || "自动选择";
+    summary.innerHTML = p
+      ? `<strong>方案默认值</strong><dl>${[
+          ["操作系统", osName],
+          ["登录用户", s.username || "未设置"],
+          ["登录方式", loginName],
+          ["系统盘策略", diskPolicy],
+        ].map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>`
+      : $("#intent-profile").value ? "暂时无法读取原方案的默认值。" : "选择安装方案后，可查看方案默认值。";
+  }
   const ids = {
       os_id: "intent-os",
       username: "intent-user",
@@ -487,15 +514,10 @@ function refreshIntentDefaults() {
       authorized_keys: `${(s.authorized_keys || []).length} 个公钥`,
       credential: p?.password_present ? "密码已设置" : "密码未设置",
     }[k];
-    const option = $("#mode-" + k).options[0];
-    option.textContent = p
-      ? `继承 ${p.name} v${p.version || 1}`
-      : "继承所选方案";
-    const override = $("#override-" + k);
-    if (override) override.hidden = inherit && k === "credential";
+    $("#override-" + k).hidden = inherit;
     $("#source-" + k).textContent = inherit
-      ? `来自 ${profileName}：${inherited}`
-      : "使用此设备的覆盖值";
+      ? (p ? `方案默认值：${inherited}` : "未读取到方案默认值")
+      : "";
   }
   $("#intent-conflicts").textContent = conflicts.join("；");
 }

@@ -1,8 +1,11 @@
 """Read-only device view combining plans, native resources and observed hardware."""
 
+import ipaddress
 import json
 from pxeye.common import sha, value_id
 from pxeye.domain.machines import public_machine
+from pxeye.installation import local_inventory
+from pxeye.services import install_mode
 from pxeye.services.device_plans import DevicePlans
 
 
@@ -58,14 +61,20 @@ class DeviceProjection:
                         json.loads(record["data"])
                     )
         networks_available = True
-        try:
-            networks = self.resources.networks() if rows else []
-        except (RuntimeError, OSError):
-            networks, networks_available = [], False
-        try:
-            interfaces = self.adapter.rpc("FindInterfaces", {}).get("interfaces", [])
-        except (RuntimeError, OSError):
-            interfaces = []
+        # HTTP mode: devices come from the local plans and the local inventory; no NICo read here.
+        http = install_mode.snapshot(self.adapter)["mode"] == "http"
+        local = {r["serial"]: r for r in local_inventory.listing(self.adapter)} if http else {}
+        if http:
+            networks, interfaces = [], []
+        else:
+            try:
+                networks = self.resources.networks() if rows else []
+            except (RuntimeError, OSError):
+                networks, networks_available = [], False
+            try:
+                interfaces = self.adapter.rpc("FindInterfaces", {}).get("interfaces", [])
+            except (RuntimeError, OSError):
+                interfaces = []
         for row in rows:
             item = public_machine(row)
             serial = row["chassis_serial_number"]
@@ -136,10 +145,32 @@ class DeviceProjection:
                         item["can_install_with_current_bmc"] = True
                     except (ValueError, RuntimeError):
                         pass
+            elif http:
+                item["execution_reason"] = (
+                    "已登记到本地设备清单；请在设备规划补全方案、系统盘、主启动口与静态网络。"
+                    if serial in local
+                    else "未登记到本地设备清单；请先在「设备登记」登记，否则不能创建装机任务。"
+                )
             else:
                 item["execution_reason"] = "已登记；待发现关联、安装方案和可信 SSH 执行配置。"
+            if http:
+                item["local_registered"] = serial in local
             devices.append(item)
-        if self.adapter.config.get("first_install_profiles"):
+        if http:
+            for item in devices:
+                item.update(
+                    first_install_ready=False,
+                    machine_id=None,
+                    discovery_reason="HTTP 引导装机模式：装机条件在任务预检时只读核对，不读取 NICo。",
+                )
+                record = local.get(item["serial"])
+                if record:
+                    hardware_by_serial[item["serial"]] = {
+                        "architecture": record.get("architecture"),
+                        "manufacturer": record.get("manufacturer"),
+                        "model": record.get("model"),
+                    }
+        elif self.adapter.config.get("first_install_profiles"):
             from pxeye.services.onboarding import Onboarding
 
             try:
@@ -236,5 +267,27 @@ class DeviceProjection:
             if not identity["architecture"]:
                 identity["architecture"] = inventory.get("architecture")
             identity["networks_available"] = networks_available
+            if http:
+                identity["hardware_source"] = (
+                    "登记时 BMC 读取" if hardware_by_serial.get(item["serial"]) else None
+                )
+                host = next(
+                    (
+                        x
+                        for x in item.get("interfaces", [])
+                        if x.get("primary") and x.get("role", "host") in ("host", 0, 1)
+                    ),
+                    {},
+                )
+                if host.get("fixed_ip") and host.get("fixed_mask"):
+                    try:
+                        identity["management_prefix"] = str(
+                            ipaddress.IPv4Interface(
+                                host["fixed_ip"] + "/" + host["fixed_mask"]
+                            ).network
+                        )
+                        identity["management_network_name"] = "本地规划"
+                    except ValueError:
+                        pass
             item["selection_identity"] = identity
         return devices

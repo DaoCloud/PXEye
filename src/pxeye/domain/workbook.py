@@ -13,7 +13,7 @@ NS = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
 
-def interface_workbook(headers, rows):
+def interface_workbook(headers, rows, *, registration=False):
     """Produce a plain-text, styled XLSX that workbook_csv can read unchanged."""
     namespace = NS["s"]
 
@@ -44,7 +44,15 @@ def interface_workbook(headers, rows):
     ]
     columns = node(sheet, "cols")
     for i, width in enumerate(widths, 1):
-        node(columns, "col", min=i, max=i, width=width, customWidth=1)
+        node(
+            columns,
+            "col",
+            min=i,
+            max=i,
+            width=24 if registration else width,
+            customWidth=1,
+            style=0,
+        )
     data = node(sheet, "sheetData")
     for index, values in enumerate([headers, *rows], 1):
         height = (
@@ -66,6 +74,17 @@ def interface_workbook(headers, rows):
             text.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
             text.text = str(value)
     node(sheet, "autoFilter", ref="A1:" + last)
+    if registration:
+        validations = node(sheet, "dataValidations", count=1)
+        rule = node(
+            validations,
+            "dataValidation",
+            type="list",
+            sqref="A2:A5001",
+            showErrorMessage=1,
+            error="请从下拉列表选择设备类型",
+        )
+        node(rule, "formula1").text = '"计算服务器,NVSwitch,电源框,DPU"'
     styles = f'''<styleSheet xmlns="{namespace}">
       <fonts count="2"><font><sz val="13"/><name val="Calibri"/></font>
       <font><b/><sz val="14"/><name val="Calibri"/></font></fonts>
@@ -99,7 +118,7 @@ def interface_workbook(headers, rows):
           <Relationship Id="rId1" Type="{REL}/officeDocument" Target="xl/workbook.xml"/>
         </Relationships>''',
         "xl/workbook.xml": f'''<workbook xmlns="{namespace}" xmlns:r="{REL}">
-          <sheets><sheet name="设备网卡列表" sheetId="1" r:id="rId1"/></sheets></workbook>''',
+          <sheets><sheet name="{"设备清单" if registration else "设备网卡列表"}" sheetId="1" r:id="rId1"/></sheets></workbook>''',
         "xl/_rels/workbook.xml.rels": f'''<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
           <Relationship Id="rId1" Type="{REL}/worksheet" Target="worksheets/sheet1.xml"/>
           <Relationship Id="rId2" Type="{REL}/styles" Target="styles.xml"/>

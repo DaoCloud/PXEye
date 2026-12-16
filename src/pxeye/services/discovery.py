@@ -7,6 +7,8 @@ import time
 import uuid
 
 from pxeye.common import atomic_json, digest, value_id
+from pxeye.installation import local_inventory
+from pxeye.services import install_mode
 from pxeye.services.device_identity import (
     classify_device,
     field,
@@ -292,6 +294,32 @@ class Discovery:
                 if n["mac_address"] != c["bmc_mac"]
             ]
             plans.append((c, proof, row))
+        if install_mode.snapshot(self.adapter)["mode"] == "http":
+            # S4: register in the PXEye-local inventory only; NICo is never written.
+            local_inventory.enroll_candidates(
+                self.adapter, [(c, proof) for c, proof, _ in plans], actor
+            )
+            for c, proof, row in plans:
+                proof.pop("credentials", None)  # now only in the 0600 local credential file
+                proof.update(
+                    status="registered", local=True, bmc_mac=c["bmc_mac"],
+                    serial=row["chassis_serial_number"], actor=actor,
+                    registered_at=time.time(), verified_ip=c["bmc_ip"],
+                )
+                atomic_json(self.directory / (c["id"] + ".json"), proof)
+            return {
+                "results": [
+                    {
+                        "serial": row["chassis_serial_number"],
+                        "kind": "server",
+                        "status": "registered",
+                        "detail": "已加入本地设备清单；HTTP 装机模式下未写入 NICo。",
+                    }
+                    for _, _, row in plans
+                ],
+                "status": "registered",
+            }
+
         import csv, io
 
         stream = io.StringIO()

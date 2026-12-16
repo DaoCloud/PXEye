@@ -274,6 +274,7 @@ class Equipment:
         for name in ("plans", "versions", "operations", "proofs", "imports"):
             (self.directory / name).mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.inventory_keys = (frozenset(), frozenset())
         # Import historical files once per key. SQLite is authoritative thereafter.
         with self.store.db() as db:
             for bucket in ("plans", "versions"):
@@ -675,6 +676,19 @@ class Equipment:
             row["nvos_credential_present"] = bool(declaration.get("nvos_password"))
             row["can_sync"] = False
             items.append(row)
+        from pxeye.services.registration import include_registrations
+
+        # Reuse the last displayed inventory without contacting Core during registration.
+        serials = frozenset(i["serial"].casefold() for i in items if i.get("serial"))
+        addresses = set()
+        for item in items:
+            for port in item["ports"]:
+                if port.get("target_ip"):
+                    addresses.add(port["target_ip"])
+                for observed in port.get("observed") or []:
+                    addresses.update(ip for ip in observed.get("addresses") or [] if ip)
+        self.inventory_keys = (serials, frozenset(addresses))
+        include_registrations(self.store, items)
         endpoints = [
             a
             for a in snapshot["allocations"]

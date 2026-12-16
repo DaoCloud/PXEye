@@ -11,6 +11,7 @@ import yaml
 
 from pxeye.common import atomic_json, digest
 from pxeye.persistence.store import get_store
+from pxeye.services.os_library import OS_REVISION_VERSION, os_revision
 from pxeye.installation.storage_policy import (
     normalize_storage,
     storage_label,
@@ -575,7 +576,8 @@ class InstallProfiles:
                     os_release=o["os_release"],
                     architecture=o["architecture"],
                     checked={"passed": True, "at": time.time(), "kind": "technical"},
-                    os_revision=digest(o),
+                    os_revision=os_revision(o),
+                    os_revision_v=OS_REVISION_VERSION,
                 )
                 p.update(
                     ssh_user=p["settings"]["username"],
@@ -677,8 +679,10 @@ class InstallProfiles:
                     raise ValueError("OS凭据与最终用户名不同，请为设备设置密码。")
             if values["os_id"] != s["os_id"] or not p.get("legacy_os"):
                 o = self.compatible_os(values["os_id"], p)
-                if values["os_id"] == s["os_id"] and p.get("os_revision") != digest(o):
-                    raise ValueError("方案引用OS已变化，请发布新版本。")
+                if values["os_id"] == s["os_id"] and p.get("os_revision") != os_revision(o):
+                    if p.get("os_revision_v") != OS_REVISION_VERSION:
+                        raise ValueError("方案由旧版本发布，需重新发布一次。")
+                    raise ValueError("方案引用的 OS 安装材料已变化，请发布新版本。")
         return {
             "values": values,
             "sources": sources,

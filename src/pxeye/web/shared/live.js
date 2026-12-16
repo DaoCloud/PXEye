@@ -12,6 +12,7 @@ const labels = {
   topology: "机柜拓扑",
   tasks: "安装任务",
   devices: "设备管理",
+  localInventory: "设备登记",
   instances: "实例管理",
   os: "操作系统",
   network: "网络管理",
@@ -22,7 +23,7 @@ const labels = {
 const groups = [
   ["总览", ["topology"]],
   ["装机", ["tasks"]],
-  ["资源", ["devices", "instances", "os", "network"]],
+  ["资源", ["devices", "localInventory", "instances", "os", "network"]],
   ["配置", ["profiles", "site", "nico"]],
 ];
 const statuses = {
@@ -48,9 +49,16 @@ const stages = {
   firstboot: "安装验收",
   gpu_check: "GPU 环境检查",
   reboot: "重启验收",
+  restore: "恢复启动配置",
   completed: "完成",
   cancelled: "任务已终止",
 };
+const installModeLabel = (mode) => (mode === "http" ? "HTTP 引导装机（PXEye 主导）" : "NICo 原生装机");
+// Only the HTTP install mode registers devices locally; NICo mode never shows this page.
+const httpModeSite = () => state.readiness?.install_mode === "http";
+// Pages that stay usable without a connected NICo Core.
+const coreFreePage = (id) =>
+  ["nico", "site"].includes(id) || (id === "localInventory" && httpModeSite());
 let state = {
   page: "topology",
   resources: null,
@@ -80,8 +88,13 @@ const defs = (rows) =>
   `<dl class="live-def">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>`;
 const heading = (name, description, actions = "") =>
   `<div class="live-heading"><div><h1 tabindex="-1">${esc(name)}</h1><p>${esc(description)}</p></div><div class="live-tools">${actions}</div></div>`;
-const when = (t) =>
-  t ? new Date(t * 1000).toLocaleString("zh-CN", { hour12: false }) : "—";
+// ISO 8601 local time with an explicit offset, e.g. 2026-12-15T23:53:40+08:00.
+const isoLocal = (date) => {
+  const p = (n) => String(n).padStart(2, "0");
+  const o = -date.getTimezoneOffset();
+  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}T${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}${o < 0 ? "-" : "+"}${p(Math.floor(Math.abs(o) / 60))}:${p(Math.abs(o) % 60)}`;
+};
+const when = (t) => (t ? isoLocal(new Date(t * 1000)) : "—");
 const bytes = (value) =>
   value == null
     ? "—"
@@ -154,11 +167,12 @@ function nav() {
     .map(
       ([group, pages]) =>
         `<div class="nav-group"><div class="nav-label">${group}</div>${pages
+          .filter((id) => id !== "localInventory" || httpModeSite())
           .map((id) => {
             const unavailable =
               state.readiness &&
               !state.readiness.business_available &&
-              !["nico", "site"].includes(id);
+              !coreFreePage(id);
             return `<button class="nav-item ${state.page === id ? "active" : ""}" data-page="${id}" ${unavailable ? 'disabled title="请先部署 NICo 并连接站点"' : ""}><span>${labels[id]}</span></button>`;
           })
           .join("")}</div>`,
@@ -214,6 +228,20 @@ const sectionReads = {
   instances: () => loadInstances(),
   site: async () => {
     state.siteInfo = await api("/api/site");
+    try {
+      state.installMode = await api("/api/site/install-mode");
+    } catch {
+      state.installMode = null;
+    }
+    if (state.installMode?.mode !== "http") {
+      state.httpBoot = null;
+      return;
+    }
+    try {
+      state.httpBoot = await api("/api/site/http-boot");
+    } catch {
+      state.httpBoot = null;
+    }
   },
   topologyLayout: async () => {
     state.topologyLayout = await api("/api/topology-layout");
@@ -223,8 +251,12 @@ async function load() {
   $("#operator").textContent = "站点操作员 · 已登录";
   state.readiness = await api("/api/readiness");
   $("#site-label").textContent = state.readiness.site_name;
+  if (state.page === "localInventory" && !httpModeSite()) {
+    state.page = state.readiness.business_available ? "topology" : "nico";
+    location.hash = state.page;
+  }
   if (!state.readiness.business_available) {
-    if (state.page !== "site") state.page = "nico";
+    if (!coreFreePage(state.page)) state.page = "nico";
     location.hash = state.page;
     syncPollers(state.page);
     await refreshPage(state.page);
@@ -237,7 +269,7 @@ async function load() {
       readSection(key, sectionReads[key]),
     ),
   );
-  if (["topology", "network", "instances", "devices"].includes(state.page))
+  if (["topology", "network", "instances", "devices", "localInventory"].includes(state.page))
     await refreshPage(state.page);
   if (["nico", "site"].includes(state.page)) await refreshPage(state.page);
 }
@@ -246,6 +278,7 @@ async function refreshPage(page = state.page) {
     topology: ["equipment", "network", "topologyLayout"],
     tasks: ["tasks", "batches", "resources"],
     devices: ["resources", "equipment", "equipmentPlanning", "network"],
+    localInventory: ["localInventory"],
     instances: ["instances"],
     os: ["os"],
     profiles: ["profiles"],
@@ -261,7 +294,7 @@ async function navigate(page) {
   if (
     state.readiness &&
     !state.readiness.business_available &&
-    !["nico", "site"].includes(page)
+    !coreFreePage(page)
   ) {
     toast("请先部署 NICo 并连接站点。");
     return;
@@ -278,8 +311,8 @@ const bmcLink = (ip) =>
     : "—";
 const taskStatus = (t) =>
   ["queued", "running", "needs_attention"].includes(t.status) &&
-  t.close_request?.state === "requested"
-    ? { label: "正在结束", tone: "amber" }
+  ["requested", "closing"].includes(t.close_request?.state)
+    ? { label: t.close_request.state === "closing" ? "结束中（等待安装器结束）" : "正在结束", tone: "amber" }
     : t.status === "needs_attention" && t.acceptance_summary?.state === "pending"
     ? { label: "待继续验收", tone: "amber" }
     : t.automatic_recovery &&
@@ -302,7 +335,7 @@ const taskStatus = (t) =>
           };
 function endTaskButton(task) {
   if (!["queued", "running", "needs_attention"].includes(task.status)) return "";
-  const ending = task.close_request?.state === "requested";
+  const ending = ["requested", "closing"].includes(task.close_request?.state);
   return button(
     ending ? "正在结束…" : "结束任务",
     "task-close-dialog",
@@ -322,7 +355,7 @@ function siteStatusItem(label, text, tone, action = "", hint = "") {
 }
 function credentialSummary(creds = {}, scan = {}) {
   const missing = Object.entries(creds.items || {}).filter(([, state]) => state !== "ready").map(([kind]) => siteCredentialNames[kind]).join("、");
-  const scanTime = scan.finished_at ? new Date(scan.finished_at).toLocaleString("zh-CN", { hour12: false }) : "";
+  const scanTime = scan.finished_at ? isoLocal(new Date(scan.finished_at)) : "";
   const historical = creds.state === "unsupported" && scan.state === "success" && scanTime;
   const configured = creds.state === "ready" || historical;
   const text = configured ? "已配置" : ({ missing: `缺少 ${missing}`, recovery: `需恢复 ${missing}`, unsupported: "不支持逐项核验" }[creds.state] || "无法读取");
@@ -355,9 +388,119 @@ function siteDiscoveryLine(discovery = {}) {
   const labels = { enabled: "已启用", paused: "已暂停", applying: "启用中…", failed: "更新失败" };
   const creationUpdate = discovery.action === "create_machines" && ["applying", "failed"].includes(phase);
   const autoLabel = creationUpdate ? labels[phase] : typeof auto === "boolean" ? (auto ? "已启用" : "已关闭") : "待核对";
-  const discoverAction = phase === "paused" && auto === false ? '<button class="link-button" data-live="site-discovery-open">启用站点发现</button>' : "";
-  const createAction = phase === "enabled" && auto === false ? '<button class="link-button" data-live="site-creation-open">开启自动建机</button>' : "";
-  return `<div class="site-discovery-line" role="status">${siteStatusItem("站点发现", creationUpdate ? "待核对" : labels[phase] || "无法读取", phase === "enabled" ? "green" : phase === "failed" && !creationUpdate ? "red" : "amber", discoverAction)}${siteStatusItem("自动建机", autoLabel, creationUpdate ? (phase === "failed" ? "red" : "amber") : auto ? "green" : "gray", createAction)}${credentialSummary(state.siteInfo?.site_credentials, state.siteInfo?.last_site_scan)}${networkContextSummary(state.siteInfo?.site_network_context)}${discovery.detail && phase !== "applying" ? `<span>${esc(discovery.detail)}</span>` : ""}</div>`;
+  const mode = state.installMode,
+    explorerBlocked = mode?.mode === "http" || mode?.site_policy?.forbid_site_explorer;
+  const modeItem = mode
+    ? siteStatusItem(
+        "装机模式",
+        installModeLabel(mode.mode),
+        mode.mode === "http" ? "amber" : "gray",
+        mode.can_switch
+          ? '<button class="link-button" data-live="install-mode-open">切换装机模式</button>'
+          : "",
+        mode.mode === "http"
+          ? "切换仅影响新建任务；HTTP 模式不写入 NICo，不可开启站点发现。"
+          : "切换仅影响新建任务，已有任务保留创建时的模式。",
+      )
+    : "";
+  const discoverAction = !explorerBlocked && phase === "paused" && auto === false ? '<button class="link-button" data-live="site-discovery-open">启用站点发现</button>' : "";
+  const createAction = !explorerBlocked && phase === "enabled" && auto === false ? '<button class="link-button" data-live="site-creation-open">开启自动建机</button>' : "";
+  const modeNotes = mode
+    ? (mode.mode === "http" && !mode.boot_ready
+        ? '<div class="live-note live-warning" role="alert">HTTP 引导装机尚未就绪，请查看下方「HTTP Boot 服务」中的未满足项。</div>'
+        : "") +
+      (!mode.can_switch && mode.blockers?.length
+        ? `<div class="live-note" role="status">暂不能切换装机模式：${esc(mode.blockers.map((b) => b.message).join(" "))}</div>`
+        : "")
+    : "";
+  return modeNotes + `<div class="site-discovery-line" role="status">${modeItem}${siteStatusItem("站点发现", creationUpdate ? "待核对" : labels[phase] || "无法读取", phase === "enabled" ? "green" : phase === "failed" && !creationUpdate ? "red" : "amber", discoverAction)}${siteStatusItem("自动建机", autoLabel, creationUpdate ? (phase === "failed" ? "red" : "amber") : auto ? "green" : "gray", createAction)}${credentialSummary(state.siteInfo?.site_credentials, state.siteInfo?.last_site_scan)}${networkContextSummary(state.siteInfo?.site_network_context)}${discovery.detail && phase !== "applying" ? `<span>${esc(discovery.detail)}</span>` : ""}</div>`;
+}
+const httpArchNames = { aarch64: "ARM64 (aarch64)", x86_64: "x86_64" };
+function httpBootPanel() {
+  const h = state.httpBoot;
+  if (state.installMode?.mode !== "http" || h?.install_mode !== "http") return "";
+  const cfg = h.settings || {},
+    sourceNames = { page: "本页设置", env: "部署环境变量", config: "部署配置", none: "未设置" };
+  const checkNames = {
+    listener: "BootService 监听",
+    public_base_url: "对外地址",
+    materials: "OS 安装材料",
+    seed_erase: "seed / 擦盘门闩端点",
+  };
+  const checks = (h.checks || [])
+    .map((c) => {
+      const tone = c.passed ? "ok" : "warn";
+      const detail = c.id === "public_base_url" && c.passed
+        ? "已设置地址，未探测客户机可达性。"
+        : c.detail;
+      return `<div class="site-service-row">
+        <span class="site-service-dot ${tone}"></span>
+        <div class="site-service-name"><strong>${esc(checkNames[c.id] || c.label)}</strong>${detail ? `<span>${esc(detail)}</span>` : ""}</div>
+        <div class="site-service-state ${tone}"><strong>${c.passed ? "通过" : "未满足"}</strong></div>
+      </div>`;
+    })
+    .join("");
+  const common = (h.common_services || [])
+    .map((c) => `<div><dt>${esc(c.name)}</dt><dd>${esc(c.detail)}</dd></div>`)
+    .join("");
+  const port = h.listener_present && h.service?.port ? ` · 端口 ${esc(h.service.port)}` : "";
+  return `<details class="site-panel site-services-panel site-http-boot-panel" open>
+    <summary class="site-panel-header">
+      <div><span class="site-eyebrow">HTTP 引导装机</span>
+        <h2>HTTP Boot 服务 ${badge(h.boot_ready ? "可装机" : "未就绪", h.boot_ready ? "green" : "amber")}</h2>
+      </div>
+      ${button("编辑运行参数", "http-boot-edit", true)}
+    </summary>
+    <div class="site-http-columns">
+      <section>
+        <h3>运行参数</h3>
+        <dl class="site-identity">
+          <div><dt>当前模式</dt><dd>${esc(installModeLabel(h.install_mode))}</dd></div>
+          <div><dt>BootService</dt><dd>${h.listener_present ? "已启用" : "未启用"}${port}（部署配置管理）</dd></div>
+          <div><dt>对外地址</dt><dd><code>${esc(cfg.public_base_url || "未设置")}</code><span>来源：${esc(sourceNames[cfg.public_base_url_source] || "—")}</span></dd></div>
+          <div><dt>声明有效期</dt><dd>${cfg.claim_ttl_seconds ? `${esc(cfg.claim_ttl_seconds)} 秒` : "按计时器自动计算"}</dd></div>
+          <div><dt>seed 令牌有效期</dt><dd>${esc(cfg.seed_token_ttl_seconds)} 秒</dd></div>
+          <div><dt>允许架构</dt><dd>${esc((cfg.enabled_arches || []).map((a) => httpArchNames[a] || a).join("、") || "—")}</dd></div>
+        </dl>
+      </section>
+      <section>
+        <h3>装机检查</h3>
+        <div class="site-services">${checks}</div>
+      </section>
+    </div>
+    ${common ? `<details class="site-http-common">
+      <summary>公共服务说明（本页不更改配置，也不探测状态）</summary>
+      <dl class="site-identity">${common}</dl>
+    </details>` : ""}
+    <p class="site-panel-note">仅保存 PXEye 本地运行参数，不会修改 Kubernetes Service、Helm 值、NICo DHCP、PXE、DNS 或站点发现。${h.listener_present ? "" : "可先保存参数，装机前需在部署配置中启用 BootService。"}</p>
+  </details>`;
+}
+function httpBootDialog() {
+  const h = state.httpBoot,
+    cfg = h.settings || {},
+    lim = h.limits || {};
+  state.wizard = { resource: "http-boot", revision: h.revision };
+  modal(
+    "HTTP Boot 运行参数",
+    "仅保存 PXEye 本地配置，对此后新请求生效",
+    `<div class="live-note live-warning"><strong>本页不能创建或修改 Kubernetes Service、Helm、NICo DHCP、PXE、DNS 或站点发现，也不会启停 BootService。</strong>${h.listener_present ? "" : "BootService 当前未启用，保存的参数仍不能装机。"}</div>`
+    + `<div class="live-form">${inputField("http-boot-url", "对外地址（http(s)://主机[:端口]；留空则使用部署配置）", cfg.public_base_url_source === "page" ? cfg.public_base_url : "", 'maxlength="255" placeholder="' + esc(cfg.public_base_url || "") + '"')}`
+    + inputField("http-boot-claim-ttl", `声明有效期（秒，${(lim.claim_ttl_seconds || []).join("–")}；留空按计时器自动计算）`, cfg.claim_ttl_seconds || "", 'type="number" step="1"')
+    + inputField("http-boot-seed-ttl", `seed 令牌有效期（秒，${(lim.seed_token_ttl_seconds || []).join("–")}）`, cfg.seed_token_ttl_seconds || "", 'type="number" step="1"')
+    + `<fieldset><legend>允许的架构</legend>${(lim.arches || []).map((a) => `<label class="live-check"><input type="checkbox" name="http-boot-arch" value="${esc(a)}"${(cfg.enabled_arches || []).includes(a) ? " checked" : ""}>${esc(httpArchNames[a] || a)}</label>`).join("")}</fieldset>`
+    + '<p class="live-small">对外地址仅做格式校验，PXEye 不探测网络可达性；请确认客户机可达且与 BootService 实际监听一致。声明有效期只影响此后新建的声明。</p>'
+    + '<label class="live-check"><input id="http-boot-confirm" type="checkbox">我了解本操作只保存 PXEye 本地运行参数，不会修改 Service、Helm、NICo 或 DHCP/PXE/DNS 配置。</label><div id="resource-error" class="live-error"></div></div>',
+    button("取消", "close") + button("保存", "http-boot-save", true),
+  );
+}
+function httpBootBody() {
+  const num = (id) => ($(id).value.trim() === "" ? null : Number($(id).value));
+  return {
+    public_base_url: $("#http-boot-url").value.trim(),
+    claim_ttl_seconds: num("#http-boot-claim-ttl"),
+    seed_token_ttl_seconds: num("#http-boot-seed-ttl"),
+    enabled_arches: [...document.querySelectorAll('input[name="http-boot-arch"]:checked')].map((x) => x.value),
+  };
 }
 function sitePage() {
   const s = state.siteInfo;
@@ -440,7 +583,8 @@ function sitePage() {
     `<section class="site-overview"><div class="site-overview-main"><span class="site-eyebrow">当前站点</span><h2>${esc(s.site.name)}</h2><div class="site-overview-meta"><span>${esc(s.site.namespace)} / ${esc(s.site.deployment)}</span><span class="live-code">${esc(s.core_url)}</span><span>新建安装批次默认并发 ${esc(s.default_install_concurrency || 5)} 台</span></div>${siteDiscoveryLine(s.site_explorer)}</div><div class="site-health"><span class="site-status-dot ${healthy ? "ok" : "bad"}"></span><div><strong>${healthy ? "Core 连接正常" : "Core 连接异常"}</strong><span>${esc(core.detail || "尚未获得连接状态")}</span><small>检查于 ${when(s.checked_at)}</small></div></div></section>` +
     `<div class="site-layout"><section class="site-panel"><header class="site-panel-header"><div><span class="site-eyebrow">安全连接</span><h2>连接身份</h2></div></header><dl class="site-identity"><div><dt>客户端身份</dt><dd>${esc(identity.subject || identity.error || "未提供")}</dd></div><div><dt>签发者</dt><dd>${esc(identity.issuer || "—")}</dd></div><div><dt>有效期</dt><dd>${esc(identity.valid_from || "—")}<span>至 ${esc(identity.valid_until || "—")}</span></dd></div></dl></section><section class="site-panel"><header class="site-panel-header"><div><span class="site-eyebrow">本地存储</span><h2>数据目录</h2></div></header><div class="site-storage-list">${storage}</div></section></div>` +
     `<section class="site-panel site-services-panel"><header class="site-panel-header"><div><span class="site-eyebrow">运行依赖</span><h2>网络与基础服务</h2></div></header><div class="site-services">${services}</div><p class="site-panel-note">${esc(s.dns_maintenance.detail)}</p></section>` +
-    `<section class="site-panel site-services-panel"><header class="site-panel-header"><div><span class="site-eyebrow">物理引导网络</span><h2>DHCP / PXE / DNS / NTP</h2></div>${button("管理引导网络", "site-boot-network", true)}</header><div class="site-services"><div class="site-service-row"><span class="site-service-dot ${bootTone === "green" ? "ok" : bootTone === "red" ? "bad" : "set"}"></span><div class="site-service-name"><strong>${externalDhcp ? "外部 DHCP / BMC 引导" : "DHCP / PXE 引导地址"}</strong><span>${externalDhcp ? "本站点 Kea 保持关闭，外部 DHCP 提供固定租约" : "保存后将写入 Kea 并滚动 DHCP"}</span></div><span class="site-service-endpoint live-code">${esc(externalDhcp ? bootValues.pxe_http_endpoint || "未配置" : (bootValues.dhcp_address || "未配置") + " / " + (bootValues.pxe_address || "未配置"))}</span><div class="site-service-state ${bootTone === "green" ? "ok" : bootTone === "red" ? "bad" : "set"}"><strong>${bootLabel}</strong><span>${esc(boot.detail || "尚未配置物理引导服务地址。")}</span></div></div><div class="site-service-row"><span class="site-service-dot ${materialTone}"></span><div class="site-service-name"><strong>安装材料 HTTP 端点</strong><span>新建 OS 版本的 ISO、kernel、initrd 发布基址</span></div><span class="site-service-endpoint live-code">${esc(materialHttpEndpoint || "未配置")}</span><div class="site-service-state ${materialTone}"><strong>${esc(materialLabel)}</strong><span>${esc(materialDetail)}</span>${materialProbe.checked_at ? `<span>检查于 ${when(materialProbe.checked_at)}${materialProbe.latency_ms != null ? " · " + esc(materialProbe.latency_ms) + " ms" : ""}</span>` : ""}</div></div></div><p class="site-panel-note">PXE、Core 与 DNS 地址由外部 Service 读回；应用时同步 <code>.forge</code> 记录和 Nico DHCP 参数。材料 HTTP 端点独立管理，既有 OS 不会被改写。</p></section>`
+    `<section class="site-panel site-services-panel"><header class="site-panel-header"><div><span class="site-eyebrow">物理引导网络</span><h2>DHCP / PXE / DNS / NTP</h2></div>${button("管理引导网络", "site-boot-network", true)}</header><div class="site-services"><div class="site-service-row"><span class="site-service-dot ${bootTone === "green" ? "ok" : bootTone === "red" ? "bad" : "set"}"></span><div class="site-service-name"><strong>${externalDhcp ? "外部 DHCP / BMC 引导" : "DHCP / PXE 引导地址"}</strong><span>${externalDhcp ? "本站点 Kea 保持关闭，外部 DHCP 提供固定租约" : "保存后将写入 Kea 并滚动 DHCP"}</span></div><span class="site-service-endpoint live-code">${esc(externalDhcp ? bootValues.pxe_http_endpoint || "未配置" : (bootValues.dhcp_address || "未配置") + " / " + (bootValues.pxe_address || "未配置"))}</span><div class="site-service-state ${bootTone === "green" ? "ok" : bootTone === "red" ? "bad" : "set"}"><strong>${bootLabel}</strong><span>${esc(boot.detail || "尚未配置物理引导服务地址。")}</span></div></div><div class="site-service-row"><span class="site-service-dot ${materialTone}"></span><div class="site-service-name"><strong>安装材料 HTTP 端点</strong><span>新建 OS 版本的 ISO、kernel、initrd 发布基址</span></div><span class="site-service-endpoint live-code">${esc(materialHttpEndpoint || "未配置")}</span><div class="site-service-state ${materialTone}"><strong>${esc(materialLabel)}</strong><span>${esc(materialDetail)}</span>${materialProbe.checked_at ? `<span>检查于 ${when(materialProbe.checked_at)}${materialProbe.latency_ms != null ? " · " + esc(materialProbe.latency_ms) + " ms" : ""}</span>` : ""}</div></div></div><p class="site-panel-note">PXE、Core 与 DNS 地址由外部 Service 读回；应用时同步 <code>.forge</code> 记录和 Nico DHCP 参数。材料 HTTP 端点独立管理，既有 OS 不会被改写。</p></section>` +
+    httpBootPanel()
   );
 }
 function editSite() {
@@ -572,6 +716,7 @@ function render() {
       topology: ["equipment", "network", "topologyLayout"],
       tasks: ["tasks", "batches", "resources"],
       devices: ["resources", "equipment", "equipmentPlanning", "network"],
+      localInventory: ["localInventory"],
       instances: ["instances"],
       os: ["os"],
       profiles: ["profiles"],
@@ -804,6 +949,15 @@ function detail(id) {
   let body = `<div class="live-task-title"><div>${badge(status.label, status.tone)} <strong>${esc(stages[t.stage])}</strong></div><span class="live-small">${when(t.created_at)} · ${esc(t.actor)}</span></div>${defs(
     [
       ["设备 / 主机名", esc(t.device) + " / " + esc(t.hostname)],
+      ["装机模式（创建时冻结）", esc(installModeLabel(t.install_mode)) + (t.install_mode === "http" && t.http?.state ? ` · ${esc(t.http.state === "CLOSING" ? "结束中（等待安装器结束）" : t.http.state)}` : "")],
+      ...(t.install_mode === "http" && t.http?.close_wait
+        ? [["结束任务", t.http.close_wait.state === "waiting"
+            ? `擦盘门闩已通过，安装器可能仍在写盘且无法中止：只读等待其结束（不验收、不重启），最迟 ${when(t.http.close_wait.deadline)}；此期间设备不能新建任务，结束后才恢复启动配置并释放设备。`
+            : `${esc(t.http.close_wait.detail || "")}（${t.http.close_wait.outcome === "timeout" ? "超时" : "观察到结束信号"}，${when(t.http.close_wait.ended_at)}）`]]
+        : []),
+      ...(t.install_mode === "http" && t.allow_reinstall
+        ? [["允许覆盖已有系统（重装）", `已由 ${esc(t.reinstall_confirmation?.actor || "操作员")} 逐台确认序列号 ${esc(t.reinstall_confirmation?.serial || t.device)}${t.http?.reinstall ? ` · 重装判定：${esc({ existing: "已有系统", none: "无系统", unknown: "未知" }[t.http.reinstall.state] || t.http.reinstall.state)}` : ""}`]]
+        : []),
       ["本次安装目标地址", esc(t.management_ip)],
       [
         "安装前连接地址",
@@ -1034,6 +1188,9 @@ async function taskProblem(id) {
       ["当前阶段", esc(stages[t.stage] || t.stage)],
       ["具体问题", esc(t.error || "执行结果需要核对")],
       ["下一步", "查看执行记录、串口日志和 BMC 控制台，确认实际状态。"],
+      ...(t.install_mode === "http"
+        ? [["HTTP 装机说明", "擦盘开始后不会自动重试，也不会自动 PowerCycle；NICo 恢复操作不适用，需核对后新建任务。"]]
+        : []),
     ]) +
       `<div class="live-note">请先确认故障原因和实际状态，再恢复任务。</div>`,
     problemFooter(t, { end: true }),
@@ -1057,14 +1214,14 @@ function problemFooter(task, { refresh = false, end = false } = {}) {
 
 function closeTaskDialog(id) {
   const task = state.tasks.find((item) => item.id === id);
-  if (!task || !["queued", "running", "needs_attention"].includes(task.status) || task.close_request?.state === "requested")
+  if (!task || !["queued", "running", "needs_attention"].includes(task.status) || ["requested", "closing"].includes(task.close_request?.state))
     return;
   state.detail = null;
   state.wizard = { resource: "close-task", id, serial: task.device };
   modal(
     "结束任务",
     `${task.device} · ${task.id}`,
-    `<p>系统将停止当前步骤，清理本轮引导后释放设备占用；任务历史和日志仍会保留。</p><div class="live-note">${task.boot_network?.dhcp_mode === "external" ? "此操作请求 Core 停止本轮引导并清理本轮拥有的虚拟介质。不会强行中断已经开始的磁盘写入。" : "当前步骤会在下一次状态检查时停止；不会删除 NICo Instance、Machine 或修改磁盘内容。"}</div><label class="live-check"><input id="close-task-confirm" type="checkbox">确认结束此任务，并允许随后创建新任务。</label><div id="resource-error" class="live-error"></div>`,
+    `<p>系统将停止当前步骤，清理本轮引导后释放设备占用；任务历史和日志仍会保留。</p><div class="live-note">${task.install_mode === "http" ? "HTTP 装机：擦盘门闩通过前，结束任务会撤销本任务的引导凭据并恢复启动配置（覆盖、HttpBootUri）；门闩通过后安装器无法中止，任务进入“结束中”，只读等待安装器结束（或达到上限时间）后再恢复启动配置并释放设备，期间该设备不能新建任务。不写入 NICo。" : task.boot_network?.dhcp_mode === "external" ? "此操作请求 Core 停止本轮引导并清理本轮拥有的虚拟介质。不会强行中断已经开始的磁盘写入。" : "当前步骤会在下一次状态检查时停止；不会删除 NICo Instance、Machine 或修改磁盘内容。"}</div><label class="live-check"><input id="close-task-confirm" type="checkbox">确认结束此任务，并允许随后创建新任务。</label><div id="resource-error" class="live-error"></div>`,
     button("取消", "close") + button("确认结束", "task-close-confirm", true),
   );
 }
@@ -1195,6 +1352,10 @@ registerActions(
     "site-boot-network",
     "site-boot-preview",
     "site-boot-apply",
+    "install-mode-open",
+    "install-mode-apply",
+    "http-boot-edit",
+    "http-boot-save",
     "problem-record",
     "problem-refresh",
     "task-problem",
@@ -1249,6 +1410,63 @@ registerActions(
       switch (el.dataset.live) {
         case "site-edit":
           return editSite();
+        case "install-mode-open":
+          return await busy(async () => {
+            const current = await api("/api/site/install-mode");
+            const target = current.switch_target;
+            const verdict = await api("/api/site/install-mode/preview", { target_mode: target, expected_revision: current.revision });
+            state.wizard = { resource: "install-mode", target, revision: current.revision };
+            const list = (items) => (items.length ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "");
+            const blockers = verdict.blockers.map((b) => b.message);
+            return modal("切换装机模式", `${installModeLabel(current.mode)} → ${installModeLabel(target)}`,
+              `${blockers.length ? `<div class="live-note live-warning" role="alert"><strong>当前不能切换</strong>${list(blockers)}</div>` : ""}`
+              + `<div class="live-note"><strong>此操作只修改 PXEye 的站点装机模式记录。</strong>不会修改 Helm、不会启停 PXE/BootService 服务、不会写 Core 配置、不会开关站点发现或自动建机，也不会添加凭据或期望机器；这些需由运维另行完成。仅影响此后新建的任务，已有任务保留创建时的模式。</div>`
+              + (verdict.warnings.length ? `<div class="live-note live-warning"><strong>注意</strong>${list(verdict.warnings)}</div>` : "")
+              + (verdict.requires.length ? `<div class="live-note"><strong>需运维另行确认</strong>${list(verdict.requires)}</div>` : "")
+              + (blockers.length ? "" : `<label class="live-check"><input id="install-mode-confirm" type="checkbox">我已了解以上影响，确认将站点装机模式切换为「${esc(installModeLabel(target))}」。</label><label>切换原因（可选）<input id="install-mode-reason" maxlength="200"></label>`)
+              + '<div id="resource-error" class="live-error"></div>',
+              button("取消", "close") + (blockers.length ? "" : button("确认切换", "install-mode-apply", true)));
+          });
+        case "http-boot-edit":
+          return await busy(async () => {
+            state.httpBoot = await api("/api/site/http-boot");
+            httpBootDialog();
+          });
+        case "http-boot-save":
+          return await busy(async () => {
+            if (state.wizard?.resource !== "http-boot") return;
+            if (!$("#http-boot-confirm").checked) throw Error("请先勾选确认。");
+            const result = await api("/api/site/http-boot", {
+              settings: httpBootBody(),
+              expected_revision: state.wizard.revision,
+              confirmation: { acknowledged: true },
+            });
+            state.httpBoot = result;
+            close();
+            render();
+            toast([result.message, ...(result.warnings || [])].join(" "));
+            await refreshPage("site");
+            render();
+          });
+        case "install-mode-apply":
+          return await busy(async () => {
+            if (state.wizard?.resource !== "install-mode") return;
+            if (!$("#install-mode-confirm").checked) throw Error("请先勾选确认。");
+            const { target, revision } = state.wizard;
+            const result = await api("/api/site/install-mode", {
+              target_mode: target,
+              expected_revision: revision,
+              confirmation: { acknowledged: true, target_mode: target },
+              reason: $("#install-mode-reason").value.trim() || undefined,
+            });
+            state.installMode = result;
+            if (state.readiness) state.readiness.install_mode = result.mode;
+            close();
+            render();
+            toast([result.message, ...(result.warnings || [])].join(" "));
+            await refreshPage("site");
+            render();
+          });
         case "site-discovery-settings":
           e.preventDefault();
           close();
@@ -1362,7 +1580,7 @@ registerActions(
         case "import-apply":
           return await applyCsv();
         case "device-new":
-          return deviceDialog();
+          return registrationDialog();
         case "device-edit":
           return deviceDialog(el.dataset.id);
         case "device-save":
@@ -1646,9 +1864,9 @@ function renderDevicePlanDialog(id) {
   modal(
     row ? "编辑设备" : "新增设备",
     row?.serial || "管理员登记",
-    `<div class="live-editor-grid">${inputField("dev-serial", "主机序列号", m.serial, "required " + (row ? "readonly" : ""))}${inputField("dev-mac", "BMC MAC", m.bmc_mac_address, "required " + (row ? "readonly" : ""))}${inputField("dev-user", "BMC 用户名", m.bmc_username, 'required maxlength="16"')}${inputField("dev-password", row ? "BMC 密码（留空保留）" : "BMC 密码", "", `type="password" autocomplete="new-password" maxlength="20" ${row ? "" : "required"}`)}${inputField("dev-bmc-ip", "BMC 规划 IP", m.bmc_ip_address || "")}${selectField(
+    `<div class="live-editor-grid">${inputField("dev-serial", "设备序列号", m.serial, "required " + (row ? "readonly" : ""))}${inputField("dev-mac", "BMC MAC", m.bmc_mac_address, "required " + (row ? "readonly" : ""))}${inputField("dev-user", "用户名", m.bmc_username, 'required maxlength="16"')}${inputField("dev-password", row ? "密码（留空保留）" : "密码", "", `type="password" autocomplete="new-password" maxlength="20" ${row ? "" : "required"}`)}${inputField("dev-bmc-ip", "规划 IP", m.bmc_ip_address || "")}${selectField(
       "dev-bmc-allocation",
-      "BMC 地址策略",
+      "地址分配方式",
       [
         ["Auto", "自动推断"],
         ["Fixed", "固定地址"],
@@ -1656,7 +1874,7 @@ function renderDevicePlanDialog(id) {
         ["Dynamic", "动态分配"],
       ],
       m.bmc_ip_allocation || "Auto",
-    )}${inputField("dev-name", "设备名称", m.metadata?.name || "")}${inputField("dev-rack", "机柜 ID", m.rack_id || "")}</div><section class="subsection"><h3>网卡与规划地址</h3><div id="nic-list">${state.wizard.nics.map(nicRow).join("")}</div>${button("添加网卡", "nic-add")}</section><div id="resource-error" class="live-error" role="alert"></div>`,
+    )}${inputField("dev-name", "设备名称", m.metadata?.name || "")}${inputField("dev-rack", "所属机柜 ID", m.rack_id || "")}</div><section class="subsection"><h3>网卡与规划地址</h3><div id="nic-list">${state.wizard.nics.map(nicRow).join("")}</div>${button("添加网卡", "nic-add")}</section><div id="resource-error" class="live-error" role="alert"></div>`,
     button("取消", "close") + button("保存规划", "device-save", true),
   );
 }
@@ -1680,8 +1898,9 @@ async function persistDevicePlan(afterClose) {
       m = {};
     m.chassis_serial_number = $("#dev-serial").value.trim();
     m.bmc_mac_address = $("#dev-mac").value.trim();
-    m.bmc_username = $("#dev-user").value;
-    m.bmc_password = $("#dev-password").value;
+    // HTTP mode: plans never carry a BMC credential (it lives in the local inventory file).
+    m.bmc_username = httpModeSite() ? "" : $("#dev-user").value;
+    m.bmc_password = httpModeSite() ? "" : $("#dev-password").value;
     for (const [k, id] of [
       ["bmc_ip_address", "dev-bmc-ip"],
       ["rack_id", "dev-rack"],
@@ -1732,6 +1951,7 @@ async function persistDevicePlan(afterClose) {
       return [n];
     });
     const result = await api("/api/device-plans/save", {
+      ...(w.registrationRevision ? { registration_revision: w.registrationRevision } : {}),
       id: w.row?.id || null,
       revision: w.row?.plan_revision || "",
       machine: m,

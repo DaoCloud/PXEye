@@ -11,7 +11,7 @@ from collections import Counter
 
 from pxeye.common import digest, sha
 from pxeye.domain.machines import confirms_fields
-from pxeye.services.device_plans import DevicePlans
+from pxeye.services.device_plans import DevicePlans, plan_records
 from pxeye.services.equipment import Equipment, mac, ipv4
 
 FIELDS = (
@@ -446,10 +446,7 @@ class EquipmentPlanning:
                 protected.add(proof["serial"])
         with self.store.db() as db:
             protected.update(r["device"] for r in db.execute("SELECT DISTINCT device FROM tasks"))
-            candidates = [
-                (r["serial"], json.loads(r["data"]))
-                for r in db.execute("SELECT * FROM device_plans")
-            ]
+            candidates = list(plan_records(self.adapter, db).items())
         candidates = [
             (s, r) for s, r in candidates if s not in protected and r.get("source") == "csv"
         ]
@@ -461,10 +458,8 @@ class EquipmentPlanning:
             existing = {r["values"]["serial"] for r in self.records(db).values()}
             migrated = 0
             for serial, old in candidates:
-                current = db.execute(
-                    "SELECT data FROM device_plans WHERE serial=?", (serial,)
-                ).fetchone()
-                if not current or digest(json.loads(current["data"])) != digest(old):
+                current = plan_records(self.adapter, db).get(serial)
+                if not current or digest(current) != digest(old):
                     continue
                 machine = old["machine"]
                 hosts = [n for n in machine.get("interfaces", []) if is_host(n)]
@@ -734,10 +729,7 @@ class EquipmentPlanning:
                         )
                         results.append(result)
                         continue
-                    records = {
-                        r["serial"]: json.loads(r["data"])
-                        for r in db.execute("SELECT * FROM device_plans")
-                    }
+                    records = plan_records(self.adapter, db)
                     old = records.get(selection["serial"])
                     if not old or "server-" + old["machine"]["id"] != selection["device_id"]:
                         raise ValueError("纳管设备身份已变化，请刷新。")
@@ -918,10 +910,7 @@ class EquipmentPlanning:
             },
             snapshot,
         )
-        records = {
-            row["serial"]: json.loads(row["data"])
-            for row in db.execute("SELECT * FROM device_plans")
-        }
+        records = plan_records(self.adapter, db)
         equipment.validate_server_plans(
             records,
             snapshot={

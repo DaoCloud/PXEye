@@ -1,7 +1,7 @@
 global:
   image:
     repository: 127.0.0.1:1027/core
-    tag: main-7c7788a8c7f1-20261117T054943Z-51c9e035
+    tag: main-28e4e9824c97-api-hotfix
     pullPolicy: IfNotPresent
   certificate:
     useCertManager: false

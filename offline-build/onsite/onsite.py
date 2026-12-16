@@ -787,6 +787,10 @@ class Onsite:
             return True
         if item.get('kind') == 'ConfigMap' and metadata.get('name') == 'kube-root-ca.crt':
             return True
+        # Istio publishes its root certificate and revocation list into every namespace.
+        if (item.get('kind') == 'ConfigMap' and metadata.get('name') in ('istio-ca-root-cert', 'istio-ca-crl')
+                and (metadata.get('labels') or {}).get('istio.io/config') == 'true'):
+            return True
         return (
             item.get('kind') == 'Secret'
             and item.get('type') == 'kubernetes.io/service-account-token'

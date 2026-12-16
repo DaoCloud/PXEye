@@ -1,5 +1,6 @@
 """Immutable installation media, bounded upload and native NICo OS definitions."""
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -17,6 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from pxeye.common import atomic_json, digest, value_id
+from pxeye.services.initrd_probe import PROBE_VERSION
 
 
 class _NoProbeRedirect(urllib.request.HTTPRedirectHandler):
@@ -41,12 +44,136 @@ def ubuntu_boot_parameters(iso_url, *, serial_console=True, host_boot=True):
     )
 
 
+# Kernel parameter that carries the ISO URL in HTTP boot mode.  ``url=`` is understood by every
+# casper but is also consumed by cloud-init (which then downloads the ISO again); ``iso-url=`` is
+# casper-only.  These two names are the ONLY place the rendered parameter name comes from.
+ISO_PARAM_DEFAULT = "url"
+ISO_PARAM_PREFERRED = "iso-url"
+ISO_POLICIES = ("auto", "force_url")
+_PROBE_LOCK = threading.RLock()  # row read-modify-write of capability fields across instances
+_PROBING = set()
+
+
+# Boot-parameter state kept OUT of the OS record.  These fields change at run time (probe results,
+# the automatic "iso-url unavailable" marker, the operator switch); the OS record is hashed into
+# published profiles (``os_revision``), so writing them there would invalidate every profile that
+# references the OS.  They live in ``<data>/config/boot-capabilities/<os_id>.json`` instead.
+BOOT_STATE_FIELDS = ("boot_capabilities", "iso_url_unavailable", "iso_param_policy")
+
+
+def capabilities_current(row):
+    """True when the stored probe result was produced by the current detection rules.
+
+    ``row`` is an OS record merged with its boot state (``OSLibrary.boot_view``).
+    """
+    return (row.get("boot_capabilities") or {}).get("probe_version") == PROBE_VERSION
+
+
+def iso_param_choice(row, iso_url=None):
+    """``(parameter name, reason)`` for the grub.cfg ISO URL of an OS record.
+
+    ``iso-url`` only when the OS's own initrd was positively detected (by the current rules, with
+    the recorded casper glob) to understand it, the value about to be rendered matches that glob
+    (shell ``case`` semantics), the OS is not marked unavailable and the operator did not force
+    ``url=``.  Everything else (no probe yet, unknown, failed, non-casper, old rule version, no
+    recorded glob, glob mismatch) is the default ``url``.  ``iso_url`` is the complete URL that
+    will be rendered; the OS library listing passes a representative one.
+    """
+    if (row.get("iso_param_policy") or "auto") == "force_url":
+        return ISO_PARAM_DEFAULT, "forced_url"
+    if row.get("iso_url_unavailable"):
+        return ISO_PARAM_DEFAULT, "unavailable"
+    caps = row.get("boot_capabilities") or {}
+    globs = caps.get("iso_url_globs")
+    if caps.get("iso_url") == "supported" and capabilities_current(row) and isinstance(globs, list) and globs:
+        if iso_url is None:
+            iso_url = "http://pxeye.invalid/m/%s/install.iso" % row.get("id", "")
+        if any(isinstance(g, str) and fnmatch.fnmatchcase(iso_url, g) for g in globs):
+            return ISO_PARAM_PREFERRED, "detected"
+        return ISO_PARAM_DEFAULT, "glob_mismatch"
+    return ISO_PARAM_DEFAULT, "default"
+
+
+# HTTP boot (scope "http") materials extracted from the ISO. They are served by the PXEye
+# BootService under /m/<os_id>/<name>, never registered with native NICo.
+HTTP_MATERIAL_FILES = {
+    "shim": "shim.efi",
+    "grub": "grub.efi",
+    "nocloud_user_data": "nocloud-user-data",
+    "nocloud_meta_data": "nocloud-meta-data",
+}
+HTTP_MATERIAL_SOURCES = {
+    "aarch64": {"shim": "bootaa64.efi", "grub": "grubaa64.efi"},
+    "x86_64": {"shim": "bootx64.efi", "grub": "grubx64.efi"},
+}
+# ISO 9660/Rock Ridge paths are case-sensitive; Ubuntu ISOs use lower-case /efi/boot
+# (observed on aarch64), some media use /EFI/boot. Try lower-case first.
+HTTP_EFI_DIRS = ("/efi/boot", "/EFI/boot", "/EFI/BOOT")
+HTTP_NOCLOUD_SOURCES = {
+    "nocloud_user_data": "/nocloud/user-data",
+    "nocloud_meta_data": "/nocloud/meta-data",
+}
+
+
+def native_materials(row):
+    """Materials NICo knows about (kernel/initrd as artifacts); excludes the ISO and http scope."""
+    return [
+        m
+        for m in row.get("materials", [])
+        if m.get("name") != "iso" and m.get("scope") != "http"
+    ]
+
+
+def nico_materials(row):
+    """Materials the native preflight HEADs and hashes (ISO, kernel, initrd); not http scope."""
+    return [m for m in row.get("materials", []) if m.get("scope") != "http"]
+
+
+# Algorithm version of ``os_revision``.  Published profiles record it next to the value so that a
+# mismatch can be explained: same version = the install materials really changed; older or
+# missing = published by an earlier algorithm, republish once.  Not a compatibility layer.
+OS_REVISION_VERSION = 2
+
+
+def install_identity(row):
+    """What the installed system is, and nothing else.
+
+    Only stable, content-derived facts: OS id, architecture, installer type, OS release and, per
+    install material (ISO, kernel, initrd, shim, grub, nocloud seed, ...), its name, size and
+    sha256.  The ISO sha256 pins the media, the per-material hashes pin what is actually served.
+    Deliberately NOT included: URLs and file paths (site/mode addressing), status, timestamps,
+    errors, pending operations, NICo registration (``native_*``), boot capabilities / ISO
+    parameter policy (runtime, per-mode boot behaviour), name/owner/source metadata.  The value is
+    therefore identical in HTTP and NICo mode and survives registration, probing and any
+    ``OSLibrary.save()``; it changes only if the materials themselves change.
+    """
+    return {
+        "id": row.get("id"),
+        "architecture": row.get("architecture"),
+        "installer": row.get("installer"),
+        "os_release": row.get("os_release"),
+        "materials": sorted(
+            (
+                {"name": m.get("name"), "size": m.get("size"), "sha256": m.get("sha256")}
+                for m in row.get("materials", [])
+            ),
+            key=lambda m: str(m["name"]),
+        ),
+    }
+
+
+def os_revision(row):
+    """Digest stored in published profiles and compared at preflight (see ``install_identity``)."""
+    return digest(install_identity(row))
+
+
 class OSLibrary:
     def __init__(self, adapter, recover=False, store=None):
         self.adapter = adapter
         self.store = store
         self.directory = adapter.data / "config" / "operating-systems"
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.state_directory = adapter.data / "config" / "boot-capabilities"
         self.settings = adapter.config.get("os_library", {})
         self.root = Path(self.settings.get("directory", adapter.data / "os-library"))
         self.lock = threading.RLock()
@@ -71,7 +198,70 @@ class OSLibrary:
         atomic_json(self.directory / (row["id"] + ".json"), row)
 
     def public(self, row):
-        return {k: v for k, v in row.items() if k != "owner"} | {"revision": digest(row)}
+        out = {
+            k: v for k, v in row.items() if k != "owner" and k not in BOOT_STATE_FIELDS
+        } | {"revision": digest(row)}  # the revision stays that of the record itself
+        return out | self.boot_state(row)
+
+    # ---- boot-parameter state (side files; never touches the OS record) ----------------------
+    @staticmethod
+    def initrd_sha(row):
+        return next(
+            (m.get("sha256") for m in row.get("materials", []) if m.get("name") == "initrd"), None
+        )
+
+    def state_path(self, key):
+        return self.state_directory / (str(uuid.UUID(key)) + ".json")
+
+    def state_read(self, row):
+        """The side file of ``row``.  Fields an older version wrote into the OS record are copied
+        over once (the record itself is left untouched)."""
+        path = self.state_path(row["id"])
+        with _PROBE_LOCK:
+            try:
+                state = json.loads(path.read_text())
+                if isinstance(state, dict):
+                    return state
+            except FileNotFoundError:
+                pass
+            except (ValueError, OSError):
+                return {"version": 1}
+            state = {"version": 1}
+            legacy = {k: row[k] for k in BOOT_STATE_FIELDS if row.get(k)}
+            if legacy:
+                caps = legacy.get("boot_capabilities") or {}
+                state.update(legacy)
+                state["initrd_sha256"] = (caps.get("evidence") or {}).get("initrd_sha256") or self.initrd_sha(row)
+                atomic_json(path, state)
+            return state
+
+    def state_mutate(self, key, change):
+        """Re-read the record, apply ``change(state)`` to its side file and save it atomically."""
+        with _PROBE_LOCK:
+            row = self.read(key)
+            state = dict(self.state_read(row))
+            change(state)
+            state["version"] = 1
+            atomic_json(self.state_path(row["id"]), state)
+            return row, state
+
+    def boot_state(self, row):
+        """The three boot fields as seen by the API and the render logic.
+
+        Detection results and the marker only count for the initrd they were produced for.
+        """
+        state = self.state_read(row)
+        current = self.initrd_sha(row)
+        valid = bool(current) and state.get("initrd_sha256") == current
+        return {
+            "boot_capabilities": state.get("boot_capabilities") if valid else None,
+            "iso_url_unavailable": state.get("iso_url_unavailable") if valid else None,
+            "iso_param_policy": state.get("iso_param_policy"),
+        }
+
+    def boot_view(self, row):
+        """The OS record merged with its boot state, for ``iso_param_choice`` and display only."""
+        return {k: v for k, v in row.items() if k not in BOOT_STATE_FIELDS} | self.boot_state(row)
 
     def public_http_status(self):
         """Probe the current public endpoint without RPCs or downloading material bodies."""
@@ -205,6 +395,18 @@ class OSLibrary:
                 response.close()
         return result
 
+    def http_mode(self):
+        """True when the site is in HTTP boot mode; an unreadable record counts as not http."""
+        from pxeye.services import install_mode
+
+        try:
+            return install_mode.snapshot(self.adapter)["mode"] == "http"
+        except install_mode.ModeForbidden:
+            return False
+
+    def publish_enabled(self):
+        return bool(self.settings.get("public_base_url")) or self.http_mode()
+
     def list(self):
         ids = self.adapter.rpc("FindOperatingSystemIds", {}).get("ids", [])
         native = (
@@ -245,12 +447,16 @@ class OSLibrary:
             if value_id(n["id"]) not in known
         ]
         usage = self.task_usage()
+        http = self.http_mode()
         for row in rows:
+            if http and row.get("status") in ("prepared", "registered"):
+                name, why = iso_param_choice(row)  # ``row`` is public: record plus boot state
+                row["iso_param"] = {"name": name, "reason": why}
             row["usage"] = usage.get(row["id"], [])
             row["disable_reason"] = self.usage_reason(row["usage"])
         return {
             "operating_systems": sorted(rows, key=lambda r: r.get("updated_at", 0), reverse=True),
-            "upload_enabled": bool(self.settings.get("public_base_url")),
+            "upload_enabled": self.publish_enabled(),
             "max_size": self.settings.get("max_size", 16 * 1024**3),
         }
 
@@ -340,7 +546,7 @@ class OSLibrary:
             except (OSError, ValueError):
                 entry["error"] = "来源目录或文件不可读取，请管理员检查只读挂载及权限后刷新。"
             sources.append(entry)
-        return {"sources": sources, "import_enabled": bool(self.settings.get("public_base_url"))}
+        return {"sources": sources, "import_enabled": self.publish_enabled()}
 
     def open_source(self, source_id, filename):
         source = next((s for s in self.settings.get("sources", []) if s["id"] == source_id), None)
@@ -455,7 +661,7 @@ class OSLibrary:
     def begin(self, body, owner):
         if set(body) != {"name", "size", "filename", "sha256"}:
             raise ValueError("请提供 OS 名称、ISO 文件及可选 SHA256。")
-        if not self.settings.get("public_base_url"):
+        if not self.publish_enabled():
             raise ValueError("站点尚未配置原生 PXE 材料目录与外部发布地址。")
         if not isinstance(body["name"], str) or not 1 <= len(body["name"].strip()) <= 100:
             raise ValueError("OS 名称需为 1–100 字符。")
@@ -535,8 +741,11 @@ class OSLibrary:
 
     def extract(self, row):
         folder = self.root / row["id"]
+        http_mode = self.http_mode()
+        capabilities = None
+        public_base = str(self.settings.get("public_base_url") or "").rstrip("/")
         try:
-            for name in ("kernel", "initrd", "info.txt"):
+            for name in ("kernel", "initrd", "info.txt", *HTTP_MATERIAL_FILES.values()):
                 (folder / name).unlink(missing_ok=True)
             iso = folder / "install.iso"
             checksum = file_sha(iso)
@@ -595,13 +804,9 @@ class OSLibrary:
                 materials.append(
                     {
                         "name": name,
-                        "url": self.settings["public_base_url"].rstrip("/")
-                        + "/"
-                        + row["id"]
-                        + "/"
-                        + filename,
-                        "verification_url": self.settings.get(
-                            "verification_base_url", self.settings["public_base_url"]
+                        "url": public_base + "/" + row["id"] + "/" + filename,
+                        "verification_url": str(
+                            self.settings.get("verification_base_url") or public_base
                         ).rstrip("/")
                         + "/"
                         + row["id"]
@@ -611,10 +816,16 @@ class OSLibrary:
                         "sha256": checksum if name == "iso" else file_sha(path),
                     }
                 )
+            materials += self.extract_http_materials(iso, folder, arch)
+            capabilities = self.run_probe(folder / "initrd", materials) if http_mode else None
             # The service runs with umask 077: chmod explicitly only after immutable files are complete.
             folder.chmod(0o755)
             client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             for material in materials:
+                if http_mode:
+                    break  # HTTP mode is local: no native publisher dependency; sizes/hashes are from disk
+                if material.get("scope") == "http":
+                    continue  # served by the PXEye BootService, not by the native HTTP publisher
                 for url in {material["verification_url"]}:
                     with client.open(
                         urllib.request.Request(url, method="HEAD"), timeout=30
@@ -638,12 +849,228 @@ class OSLibrary:
                 else "ISO 读取/提取失败；检查 ISO 格式和站点工具。",
             )
         self.save(row)
-        if row["status"] == "prepared" and row.get("auto_register"):
+        if row["status"] == "prepared":
+            # A re-prepared ISO is new material: earlier detection and marker do not carry over
+            # (the operator switch does).  Written to the side file, never to the record.
+            def renew(state):
+                state.pop("iso_url_unavailable", None)
+                state["boot_capabilities"] = capabilities
+                state["initrd_sha256"] = self.initrd_sha(row)
+
+            try:
+                self.state_mutate(row["id"], renew)
+            except (ValueError, OSError):
+                pass
+        if row["status"] == "prepared" and row.get("auto_register") and self.native_register_allowed():
             try:
                 self.register({"id": row["id"], "revision": digest(row)})
             except Exception:
                 # register persists the exact pending stage; never re-extract or replay here.
                 pass
+
+    # ---- boot capabilities (HTTP mode): which ISO parameter this OS's casper understands --------
+    def run_probe(self, initrd, materials=()):
+        """Probe ``initrd`` in a niced subprocess with a hard timeout; never raises.
+
+        Returns the capability record to store on the OS row.  Anything but a positive,
+        parsed detection is ``unknown`` and keeps the default ``url=``.
+        """
+        limit = int(self.settings.get("initrd_probe_seconds", 600))
+        result = {"iso_url": "unknown", "reason": "探测未执行"}
+        try:
+            done = subprocess.run(
+                [sys.executable, "-I", "-m", "pxeye.services.initrd_probe", str(initrd)],
+                capture_output=True,
+                timeout=limit + 30,
+                check=False,
+            )
+            parsed = json.loads(done.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
+            if isinstance(parsed, dict) and parsed.get("iso_url") in ("supported", "unsupported", "unknown"):
+                result = parsed
+            else:
+                result["reason"] = "探测输出无效"
+        except subprocess.TimeoutExpired:
+            result["reason"] = "探测超过时间上限"
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            result["reason"] = "探测进程失败"
+        evidence = {
+            k: result.get(k)
+            for k in ("segments", "script_path", "script_sha256", "iso_url_arm", "url_arm", "seconds", "initrd_size")
+            if result.get(k) is not None
+        }
+        evidence["initrd_sha256"] = next(
+            (m.get("sha256") for m in materials if m.get("name") == "initrd"), None
+        )
+        return {
+            "iso_url": result["iso_url"],
+            "detected_at": time.time(),
+            "method": "casper-script",
+            "probe_version": result.get("probe_version") if isinstance(result.get("probe_version"), int) else 0,
+            "iso_url_globs": [str(g)[:200] for g in result.get("iso_url_globs") or [] if isinstance(g, str)][:16],
+            "url_globs": [str(g)[:200] for g in result.get("url_globs") or [] if isinstance(g, str)][:16],
+            "reason": str(result.get("reason", ""))[:200],
+            "evidence": evidence,
+        }
+
+    def ensure_capabilities(self, key, force=False):
+        """Start a background probe for a prepared HTTP-mode OS that has none yet (deduplicated)."""
+        try:
+            key = str(uuid.UUID(key))
+            row = self.read(key)
+        except (ValueError, OSError):
+            return False
+        try:
+            http = self.http_mode()
+        except Exception:
+            return False
+        if row.get("status") not in ("prepared", "registered") or not http:
+            return False
+        if capabilities_current(self.boot_view(row)) and not force:
+            return False  # an older rule version or another initrd is probed again
+        with _PROBE_LOCK:
+            if key in _PROBING:
+                return False
+            _PROBING.add(key)
+        threading.Thread(target=self._probe_row, args=(key,), daemon=True, name="probe-" + key[:8]).start()
+        return True
+
+    def _probe_row(self, key):
+        try:
+            row = self.read(key)
+            initrd = self.root / key / "initrd"
+            if not initrd.is_file():
+                return
+            capabilities = self.run_probe(initrd, row.get("materials", []))
+            sha = self.initrd_sha(row)
+
+            def store(state):
+                if state.get("initrd_sha256") != sha:
+                    state.pop("iso_url_unavailable", None)  # the marker belonged to other material
+                state.update(boot_capabilities=capabilities, initrd_sha256=sha)
+
+            self.state_mutate(key, store)
+        except (ValueError, OSError):
+            pass
+        finally:
+            with _PROBE_LOCK:
+                _PROBING.discard(key)
+
+    def backfill_capabilities(self):
+        """Probe every prepared HTTP-mode OS that lacks a current-rule result (one at a time)."""
+
+        def work():
+            for path in sorted(self.directory.glob("*.json")):
+                try:
+                    key = json.loads(path.read_text()).get("id")
+                    if key:
+                        self.state_read(self.read(key))  # one-time move of fields an older version put in the record
+                    if key and self.ensure_capabilities(key):
+                        while key in _PROBING:
+                            time.sleep(1)
+                except (ValueError, OSError):
+                    continue
+
+        threading.Thread(target=work, daemon=True, name="probe-backfill").start()
+
+    def set_iso_policy(self, body):
+        """Operator override: ``auto`` (default) or ``force_url``."""
+        if set(body) != {"id", "policy"} or body["policy"] not in ISO_POLICIES:
+            raise ValueError("ISO 参数选项无效。")
+        if not self.http_mode():
+            raise ValueError("仅 HTTP 引导模式使用 ISO 参数选项。")
+        key = str(uuid.UUID(body["id"]))
+        row, _ = self.state_mutate(key, lambda st: st.update(iso_param_policy=body["policy"]))
+        return self.public(row)
+
+    def redetect(self, body):
+        """Clear the "iso-url unavailable" marker and probe again."""
+        if set(body) != {"id"}:
+            raise ValueError("请选择 OS 版本。")
+        if not self.http_mode():
+            raise ValueError("仅 HTTP 引导模式使用 ISO 参数检测。")
+        key = str(uuid.UUID(body["id"]))
+        row = self.read(key)
+        if row.get("status") not in ("prepared", "registered"):
+            raise ValueError("OS 材料尚未准备完成。")
+
+        def clear(state):
+            state.pop("iso_url_unavailable", None)
+            state.pop("boot_capabilities", None)
+
+        row, _ = self.state_mutate(key, clear)
+        self.ensure_capabilities(key)
+        return self.public(row)
+
+    def mark_iso_url_unavailable(self, key, reason, task_id):
+        """Automatic, read-only marker set by the install flow; no operator confirmation."""
+        marker = {"reason": str(reason)[:300], "at": time.time(), "task_id": task_id}
+        row = self.read(key)
+        sha = self.initrd_sha(row)
+
+        def mark(state):
+            state.update(iso_url_unavailable=marker, initrd_sha256=sha)
+
+        self.state_mutate(key, mark)
+        return marker
+
+    @staticmethod
+    def extract_http_materials(iso, folder, arch):
+        """Best-effort extraction of shim/grub and the ISO's nocloud seed for HTTP boot.
+
+        A missing path is skipped: the OS stays usable for native NICo; the BootService
+        refuses to serve a material that is absent from the row.
+        """
+        sources = {
+            name: [f"{d}/{base}" for d in HTTP_EFI_DIRS]
+            for name, base in HTTP_MATERIAL_SOURCES.get(arch, {}).items()
+        }
+        sources |= {name: [path] for name, path in HTTP_NOCLOUD_SOURCES.items()}
+        found = []
+        for name, candidates in sources.items():
+            target = folder / HTTP_MATERIAL_FILES[name]
+            src = None
+            for candidate in candidates:
+                try:
+                    subprocess.run(
+                        ["xorriso", "-osirrox", "on", "-indev", str(iso), "-extract", candidate, str(target)],
+                        check=True,
+                        capture_output=True,
+                        timeout=120,
+                    )
+                except (subprocess.SubprocessError, OSError):
+                    target.unlink(missing_ok=True)
+                    continue
+                if target.is_file() and target.stat().st_size > 0:
+                    src = candidate
+                    break
+                target.unlink(missing_ok=True)
+            if src is None:
+                continue
+            target.chmod(0o644)
+            found.append(
+                {
+                    "name": name,
+                    "scope": "http",
+                    "file": target.name,
+                    "source_path": src,
+                    "size": target.stat().st_size,
+                    "sha256": file_sha(target),
+                }
+            )
+        return found
+
+    def native_register_allowed(self):
+        """Auto-registration with NICo only in native mode; http mode keeps the OS local.
+
+        An unreadable mode record fails closed (no automatic NICo write).  A site without an
+        explicit mode is native, preserving existing behavior.
+        """
+        from pxeye.services import install_mode
+
+        try:
+            return install_mode.snapshot(self.adapter)["mode"] == "nico"
+        except install_mode.ModeForbidden:
+            return False
 
     def register(self, body):
         with self.lock:
@@ -669,8 +1096,7 @@ class OSLibrary:
             ],
             "ipxe_template_artifacts": [
                 {"name": m["name"], "url": m["url"], "sha": m["sha256"], "cache_strategy": 1}
-                for m in row["materials"]
-                if m["name"] != "iso"
+                for m in native_materials(row)
             ],
         }
         row.update(status="registering", pending_operation="register")
@@ -700,9 +1126,7 @@ class OSLibrary:
             raise
 
     def verify_native(self, row, native):
-        expected = {
-            (m["name"], m["url"], m["sha256"]) for m in row["materials"] if m["name"] != "iso"
-        }
+        expected = {(m["name"], m["url"], m["sha256"]) for m in native_materials(row)}
         actual = {(m["name"], m["url"], m["sha"]) for m in native.get("ipxeTemplateArtifacts", [])}
         iso = next(m for m in row["materials"] if m["name"] == "iso")
         params = native.get("ipxeTemplateParameters", [])
@@ -751,6 +1175,8 @@ class OSLibrary:
             if row["status"] not in ("failed", "needs_attention"):
                 raise ValueError("该状态无需恢复。")
             if row.get("pending_operation") == "register":
+                if self.http_mode():
+                    raise ValueError("HTTP 引导装机模式不访问 NICo；请切回 NICo 模式后再核对登记状态。")
                 ids = {
                     value_id(i)
                     for i in self.adapter.rpc("FindOperatingSystemIds", {}).get("ids", [])
@@ -802,17 +1228,37 @@ class OSLibrary:
                 row["status"] == "needs_attention" and row.get("pending_operation") == "import"
             ):
                 raise ValueError("只能取消已停止且未登记的上传；不删除已登记 OS。")
-            ids = {
-                value_id(i) for i in self.adapter.rpc("FindOperatingSystemIds", {}).get("ids", [])
-            }
-            if row["id"] in ids:
-                raise ValueError("NICo 已有此 OS 记录，不能删除材料。")
+            if self.http_mode():
+                # Local-only deletion; registered rows are excluded by the status check above.
+                if row.get("pending_operation") == "register":
+                    raise ValueError("该版本有未完成的 NICo 登记，请切回 NICo 模式后处理。")
+            else:
+                ids = {
+                    value_id(i)
+                    for i in self.adapter.rpc("FindOperatingSystemIds", {}).get("ids", [])
+                }
+                if row["id"] in ids:
+                    raise ValueError("NICo 已有此 OS 记录，不能删除材料。")
             shutil.rmtree(self.root / row["id"])
             (self.directory / (row["id"] + ".json")).unlink()
+            self.state_path(row["id"]).unlink(missing_ok=True)
             return {"id": row["id"], "status": "cancelled"}
 
     def usable(self, key, arch):
         row = self.read(key)
+        from pxeye.services import install_mode
+
+        try:
+            mode = install_mode.snapshot(self.adapter)["mode"]
+        except install_mode.ModeForbidden:
+            raise ValueError("站点装机模式无法确认，已拒绝使用此 OS。") from None
+        if mode == "http":
+            # HTTP mode never talks to NICo: the locally prepared record is the authority.
+            if row.get("status") not in ("prepared", "registered") or row.get(
+                "architecture"
+            ) != arch:
+                raise ValueError("目标 OS 材料未准备或架构不兼容。")
+            return row
         native = self.adapter.rpc("GetOperatingSystem", {"value": row["id"]})
         if (
             row["status"] != "registered"
@@ -820,9 +1266,7 @@ class OSLibrary:
             or not native.get("isActive")
         ):
             raise ValueError("目标 OS 未启用、材料未准备或架构不兼容。")
-        expected = {
-            (m["name"], m["url"], m["sha256"]) for m in row["materials"] if m["name"] != "iso"
-        }
+        expected = {(m["name"], m["url"], m["sha256"]) for m in native_materials(row)}
         actual = {(m["name"], m["url"], m["sha"]) for m in native.get("ipxeTemplateArtifacts", [])}
         iso_url = next(m["url"] for m in row["materials"] if m["name"] == "iso")
         params = next(

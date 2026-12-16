@@ -14,6 +14,7 @@ from pxeye.common import digest
 from pxeye.domain.nic_inventory import INVENTORY_FIELDS
 from pxeye.domain.pci import merge_host_nics
 from pxeye.domain.workbook import interface_workbook
+from pxeye.services.device_plans import plan_records
 from pxeye.services.equipment import Equipment, mac
 
 FIELDS = ("serial", "mac", "ip", "subnet", "gateway")
@@ -54,9 +55,7 @@ class InterfacePlanning:
     def catalog(self, snapshot, owner):
         """Use authenticated observations, never a CSV to prove MAC ownership."""
         with self.store.db() as db:
-            records = {
-                r["serial"]: json.loads(r["data"]) for r in db.execute("SELECT * FROM device_plans")
-            }
+            records = plan_records(self.adapter, db)
         result = {}
         for native in snapshot["server_declarations"]:
             serial = native["chassis_serial_number"]
@@ -143,9 +142,7 @@ class InterfacePlanning:
         writer.writerow(EXPORT_FIELDS)
         rows = []
         with self.store.db() as db:
-            records = {
-                r["serial"]: json.loads(r["data"]) for r in db.execute("SELECT * FROM device_plans")
-            }
+            records = plan_records(self.adapter, db)
             sources = {r["values"]["serial"]: r for r in self.planning.records(db).values()}
         for serial, item in sorted(selected):
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", serial):
@@ -384,9 +381,7 @@ class InterfacePlanning:
         updates, display = [], list(errors)
         with self.store.db() as db:
             sources = {r["values"]["serial"]: r for r in self.planning.records(db).values()}
-            records = {
-                r["serial"]: json.loads(r["data"]) for r in db.execute("SELECT * FROM device_plans")
-            }
+            records = plan_records(self.adapter, db)
         for serial, rows in incoming.items():
             try:
                 old_source, old = sources.get(serial), records.get(serial)
@@ -556,9 +551,7 @@ class InterfacePlanning:
                             ) from None
                 raise ValueError("子网配置已变化，请重新预览；本批未保存。")
             sources = self.planning.records(db)
-            records = {
-                r["serial"]: json.loads(r["data"]) for r in db.execute("SELECT * FROM device_plans")
-            }
+            records = plan_records(self.adapter, db)
             prepared = {}
             for item in data["updates"]:
                 serial = item["serial"]
@@ -624,9 +617,7 @@ class InterfacePlanning:
             current_source = self.planning.records(db).get(source["id"])
             if digest(current_source) != digest(source):
                 raise ValueError("接口规划已变化，请重新匹配。")
-            records = {
-                r["serial"]: json.loads(r["data"]) for r in db.execute("SELECT * FROM device_plans")
-            }
+            records = plan_records(self.adapter, db)
             old = records.get(serial)
             if not old or old["machine"]["bmc_mac_address"].lower() != source["interface_bmc"]:
                 raise ValueError("接口规划的 BMC 身份与纳管设备不同。")

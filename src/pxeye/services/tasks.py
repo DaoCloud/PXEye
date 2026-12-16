@@ -8,11 +8,30 @@ import time
 import uuid
 from pathlib import Path
 from contextlib import nullcontext
+from pxeye.common import local_iso
 from pxeye.installation.executor import terminal_installer_failure
 from pxeye.domain.workflow import installation_impact, authorize_impact, require_machine_creation
 from pxeye.services.device_plans import bmc_choice
 from pxeye.services.instances import check_release_pending
+from pxeye.services import http_tasks
+from pxeye.services import install_mode as site_install_mode
 from pxeye.services.boot_transport import BootTransport, external_boot, site_boot_snapshot
+
+
+def active_reason(task):
+    """Why a device cannot take a new task; HTTP close-wait gets a specific explanation."""
+    wait = (task.get("http") or {}).get("close_wait") or {}
+    if wait.get("state") == "waiting":
+        return (
+            "%s 的任务 %s 正在结束：擦盘门闩已通过，安装器可能仍在写盘；需等安装器结束，"
+            "最迟到 %s 之后才会释放设备并允许新建任务。"
+            % (
+                task["device"],
+                task["id"],
+                local_iso(wait.get("deadline")),
+            )
+        )
+    return task["device"] + " 已有任务或待处理现场。"
 
 
 class TaskCoordinator:
@@ -113,7 +132,11 @@ class TaskCoordinator:
     def recover(self):
         auto_continue = []
         auto_repair = []
+        closing = []
         for task in self.store.incomplete():
+            if (task.get("close_request") or {}).get("state") == "closing":
+                closing.append(task["id"])  # HTTP close wait: resume below, keep the device held
+                continue
             recovery = task.get("automatic_recovery") or {}
             if recovery.get("state") in (
                 "fallback_config_requesting",
@@ -180,6 +203,15 @@ class TaskCoordinator:
                     auto_continue.append(task["id"])
             if self.executor.can_start_automatic_recovery(task):
                 auto_repair.append(task["id"])
+        for task_id in closing:
+            if self.own(task_id, counted=True):
+                self.spawn(
+                    task_id,
+                    lambda task_id=task_id: self.executor.finish_close_requested(
+                        self.store.get(task_id)
+                    ),
+                    "close-wait-" + task_id,
+                )
         recovery_ids = list(dict.fromkeys(auto_repair + auto_continue))
         if recovery_ids:
             self.start_recovered(recovery_ids, set(auto_repair))
@@ -383,7 +415,11 @@ class TaskCoordinator:
             self.start_queue()
 
         if self.own(task_id):
-            finish()
+            if self.executor.close_waits(self.store.get(task_id)):
+                # HTTP, erase gate passed: the read-only wait must not hold this request.
+                threading.Thread(target=finish, daemon=True, name=task_id + "-close-wait").start()
+            else:
+                finish()
         else:
 
             def finish_when_idle():
@@ -524,18 +560,23 @@ class TaskCoordinator:
         }
 
     def batch_preflight(self, body, owner):
-        if set(body) != {"mode", "profile_id", "devices"} or body["mode"] not in (
+        if not {"mode", "profile_id", "devices"} <= set(body) or set(body) - {
+            "mode", "profile_id", "devices", "allow_reinstall"
+        } or body["mode"] not in (
             "auto",
             "first_install",
             "reinstall",
         ):
             raise ValueError("请提供安装设备及逐机配置。")
+        allow_reinstall = body.get("allow_reinstall", False)
+        if not isinstance(allow_reinstall, bool):
+            raise ValueError("allow_reinstall 需为布尔值。")
         devices = body["devices"]
         if not isinstance(devices, list) or not 1 <= len(devices) <= 50:
             raise ValueError("每批选择 1–50 台设备。")
         if any(
             not isinstance(d, dict)
-            or not {"serial", "hostname", "disk_serial"} <= set(d)
+            or not {"serial", "hostname"} <= set(d)
             or set(d) - {"serial", "hostname", "disk_serial", "bmc_choice"}
             for d in devices
         ):
@@ -548,10 +589,48 @@ class TaskCoordinator:
         def check_all():
             checks = []
             discovery = None
-            observations = self.onboarding.observed(
-                [self.onboarding.inventory_row(d["serial"]) for d in devices]
+            site_mode = site_install_mode.snapshot(self.adapter)
+            site_install_mode.check_policy(site_mode)
+            http = site_mode["mode"] == "http"
+            if not http and any("disk_serial" not in d for d in devices):
+                raise ValueError("逐机配置字段无效。")  # NICo mode: unchanged, disk_serial is required
+            if allow_reinstall and not http:
+                # NICo mode keeps its own Instance-based reinstall semantics.
+                raise ValueError("仅 HTTP 引导装机模式支持“允许覆盖已有系统”。")
+            # HTTP mode creates tasks from the PXEye-local inventory: no NICo observation.
+            observations = (
+                None
+                if http
+                else self.onboarding.observed(
+                    [self.onboarding.inventory_row(d["serial"]) for d in devices]
+                )
             )
             for row in devices:
+                if http:
+                    active = self.store.active(row["serial"])
+                    if active:
+                        raise ValueError(active_reason(active))
+                    profile_id = (
+                        None if body["mode"] == "auto" else body["profile_id"]
+                    ) or None
+                    check = http_tasks.preflight(
+                        self.adapter,
+                        self.resources,
+                        row["serial"],
+                        row["hostname"],
+                        body_mode=body["mode"],
+                        profile_id=profile_id,
+                        disk_serial=row.get("disk_serial"),
+                        allow_reinstall=allow_reinstall,
+                    )
+                    check["allocation_observation"] = {
+                        "machine_id": None,
+                        "instance_ids": [],
+                        "first_install_ready": False,
+                    }
+                    check["impact"] = installation_impact(check, self.config)
+                    checks.append(check)
+                    continue
                 check_release_pending(self.adapter, row["serial"])
                 if self.store.active(row["serial"]):
                     raise ValueError(row["serial"] + " 已有任务或待处理现场。")
@@ -657,6 +736,8 @@ class TaskCoordinator:
                 "passed": all(c["passed"] for c in checks),
                 "checked_at": time.time(),
                 "max_concurrency": self.install_concurrency(),
+                "install_mode": site_mode["mode"],
+                "install_mode_revision": site_mode["revision"],
             }
             self.store.preflight(result["id"], result, lifetime=900)
             public = copy.deepcopy(result)
@@ -675,6 +756,7 @@ class TaskCoordinator:
             "confirm_disk",
             "confirm_reboot",
             "cleanup_scope",
+            "confirm_reinstall",
         } or not {
             "preflight_id",
             "request_key",
@@ -706,9 +788,23 @@ class TaskCoordinator:
                 or body["confirm_reboot"] is not True
             ):
                 raise ValueError("请核对全部设备 SN、逐机系统盘及重启验收范围。")
+            reinstall_serials = [c["device"] for c in check["checks"] if c.get("allow_reinstall")]
+            confirmed_reinstall = body.get("confirm_reinstall") or []
+            if confirmed_reinstall != reinstall_serials:
+                raise ValueError(
+                    "本批次允许覆盖已有系统（重装），请逐台确认这些设备的序列号（confirm_reinstall）。"
+                    if reinstall_serials
+                    else "本批次未允许重装，不应提交 confirm_reinstall。"
+                )
+            frozen = site_install_mode.snapshot(self.adapter)
+            if check.get("install_mode_revision") not in (None, frozen["revision"]):
+                raise ValueError("站点装机模式已变化，请重新检查。")
+            http = frozen["mode"] == "http"
             tasks = []
             batch_id = "BATCH-" + time.strftime("%Y%m%d-") + uuid.uuid4().hex[:10]
             for c in check["checks"]:
+                if http and self.store.active(c["device"]):
+                    raise ValueError(active_reason(self.store.active(c["device"])))
                 check_release_pending(self.adapter, c["device"])
                 if not c["passed"]:
                     raise ValueError("批次存在预检阻断项。")
@@ -717,7 +813,11 @@ class TaskCoordinator:
                     raise ValueError("站点策略已变化，请重新核对安装影响。")
                 plan = copy.deepcopy(c["installation_plan"])
                 device = copy.deepcopy(c.get("execution_device"))
-                if c["mode"] == "first_install" and device:
+                if http:
+                    if not device:
+                        raise ValueError("HTTP 预检缺少本地执行设备，请重新检查。")
+                    device["instance_id"] = str(uuid.uuid4())  # per-task id; no NICo Instance
+                elif c["mode"] == "first_install" and device:
                     device["instance_id"] = str(uuid.uuid4())
                 elif c["mode"] != "first_install" and not device:
                     # Compatibility for a preflight created by an older running version.
@@ -743,12 +843,14 @@ class TaskCoordinator:
                     "current_management_ip": plan.get("current_management_ip"),
                     "installation_plan": plan,
                     "boot_network": site_boot_snapshot(self.adapter),
+                    **site_install_mode.task_fields(self.adapter),
                     "impact_authorization": impact | {"confirmed_at": time.time(), "actor": actor},
                     "execution_device": device,
                     "gpu_environment_check": bool(
                         (device or {}).get("gpu_environment_check", False)
                     ),
                     "deferred_bootstrap": bool(c.get("deferred_first_install")),
+                    **({"allow_reinstall": bool(c.get("allow_reinstall"))} if http else {}),
                     "source": "nico-ui",
                     "executor": {
                         "namespace": os.environ.get("POD_NAMESPACE")
@@ -758,6 +860,24 @@ class TaskCoordinator:
                         "node": os.environ.get("NODE_NAME"),
                     },
                 }
+                if http and c.get("allow_reinstall"):
+                    now = time.time()
+                    judged = (c.get("reinstall") or {}).get("label", "未判定")
+                    task["reinstall_confirmation"] = {
+                        "serial": c["device"],
+                        "disk_serial": task["disk_serial"],
+                        "actor": actor,
+                        "confirmed_at": now,
+                        "preflight_state": (c.get("reinstall") or {}).get("state"),
+                    }
+                    task["events"].append(
+                        {
+                            "at": now,
+                            "stage": "queued",
+                            "message": "操作员已逐台确认序列号 %s，允许覆盖已有系统（重装）；批次预检重装判定：%s；将擦除系统盘 %s 上的现有数据。"
+                            % (c["device"], judged, task["disk_serial"]),
+                        }
+                    )
                 tasks.append(task)
             batch = {
                 "id": batch_id,
@@ -832,6 +952,19 @@ class TaskCoordinator:
         finally:
             self.worker_lock.release()
 
+    def switch_install_mode(self, target, expected_revision, confirmation, actor, reason=None):
+        """Switch under worker_lock, the lock every task creation holds while claiming."""
+        if not self.worker_lock.acquire(blocking=False):
+            raise ValueError("已有核对或配置操作执行中，请稍后再试。")
+        try:
+            if self.installs_busy():
+                raise ValueError("已有安装任务在执行或排队，暂不能切换装机模式。")
+            return site_install_mode.switch(
+                self.adapter, self.store, target, expected_revision, confirmation, actor, reason
+            )
+        finally:
+            self.worker_lock.release()
+
     def apply_network(self, sid):
         if not self.worker_lock.acquire(blocking=False):
             raise ValueError("已有安装或资源应用任务执行中。")
@@ -870,8 +1003,31 @@ class TaskCoordinator:
         }
         if set(body) != allowed:
             raise ValueError("提交字段不完整或含未知字段。")
-        self.ensure_executable(body["device"])
-        device = self.adapter.device(body["device"])
+        site_mode = site_install_mode.snapshot(self.adapter)
+        site_install_mode.check_policy(site_mode)
+        http = site_mode["mode"] == "http"
+        check = None
+        if http:
+            # HTTP mode: the stored preflight carries the local execution device and plan.
+            with self.store.db() as db:
+                stored = db.execute(
+                    "SELECT data,expires,used FROM preflights WHERE id=?", (body["preflight_id"],)
+                ).fetchone()
+            if not stored or stored["used"] or stored["expires"] < time.time():
+                raise ValueError("预检已失效或已提交，请重新检查。")
+            check = json.loads(stored["data"])
+            if check.get("install_mode_revision") not in (None, site_mode["revision"]):
+                raise ValueError("站点装机模式已变化，请重新检查。")
+            if not check.get("passed") or not check.get("execution_device"):
+                raise ValueError("存在预检阻断项。")
+            if self.store.active(check["device"]):
+                raise ValueError(active_reason(self.store.active(check["device"])))
+            if check.get("allow_reinstall"):
+                raise ValueError("覆盖已有系统需通过批量安装并逐台确认序列号。")
+            device = check["execution_device"]
+        else:
+            self.ensure_executable(body["device"])
+            device = self.adapter.device(body["device"])
         if (
             body["confirm_serial"] != device["serial"]
             or body["confirm_disk"] is not True
@@ -890,9 +1046,16 @@ class TaskCoordinator:
                 return json.loads(row["data"])
             raise ValueError("已有核对或配置操作执行中，请稍后再试。")
         try:
+            if site_install_mode.snapshot(self.adapter)["revision"] != site_mode["revision"]:
+                raise ValueError("站点装机模式已变化，请重新检查。")
             with self.os_lock():
-                plan = self.resources.execution_plan(body["device"])
-                device = self.adapter.target_device(body["device"], plan)
+                if http:
+                    plan = copy.deepcopy(check["installation_plan"])
+                    device = copy.deepcopy(check["execution_device"])
+                    device["instance_id"] = str(uuid.uuid4())  # per-task id; no NICo Instance
+                else:
+                    plan = self.resources.execution_plan(body["device"])
+                    device = self.adapter.target_device(body["device"], plan)
                 task = {
                     "id": "UI-" + time.strftime("%Y%m%d-") + uuid.uuid4().hex[:10],
                     "device": device["serial"],
@@ -910,6 +1073,7 @@ class TaskCoordinator:
                     "current_management_ip": plan["current_management_ip"],
                     "installation_plan": plan,
                     "boot_network": site_boot_snapshot(self.adapter),
+                    **site_install_mode.task_fields(self.adapter),
                     "execution_device": device,
                     "gpu_environment_check": bool(
                         (device or {}).get("gpu_environment_check", False)
@@ -923,6 +1087,13 @@ class TaskCoordinator:
                     },
                     "source": "nico-ui",
                 }
+                if http:
+                    task.update(
+                        mode=check["mode"],
+                        allow_reinstall=bool(check.get("allow_reinstall")),
+                        impact_authorization=authorize_impact(check, self.config, None)
+                        | {"confirmed_at": time.time(), "actor": actor},
+                    )
                 task, created = self.store.claim(body["preflight_id"], task, body["request_key"])
         finally:
             self.worker_lock.release()

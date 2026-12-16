@@ -2,9 +2,13 @@
 
 
 class RedfishRequestError(RuntimeError):
-    def __init__(self, message, status=None):
+    """``status`` is the HTTP status when the BMC answered; ``reason`` classifies a transport
+    failure (``timeout``, ``refused``, ``unreachable``, ``tls``, ``reset``) and is ``None`` otherwise."""
+
+    def __init__(self, message, status=None, reason=None):
         super().__init__(message)
         self.status = status
+        self.reason = reason
 
 
 class RPCRequestError(RuntimeError):
@@ -29,5 +33,11 @@ class RPCMethodUnavailableError(RuntimeError):
 
 class ConfigurationError(RuntimeError):
     """A required local product configuration is absent or internally inconsistent."""
+
+    request_not_sent = True
+
+
+class RequestNotSent(RuntimeError):
+    """The request provably never left or was refused before any effect (e.g. SSH auth failure)."""
 
     request_not_sent = True

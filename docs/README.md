@@ -6,6 +6,7 @@ Public PXEye documentation is maintained in English and Simplified Chinese. Star
 
 | Document | English | 简体中文 | Purpose |
 | --- | --- | --- | --- |
+| HTTP boot kernel parameters | [Read](http-boot-kernel-parameters.md) | [阅读](http-boot-kernel-parameters.zh-CN.md) | Ownership of each kernel parameter, `iso-url=` / `url=` selection, automatic fallback and manual controls. |
 | External DHCP provisioning | [Read](external-dhcp.md) | [阅读](external-dhcp.zh-CN.md) | Fixed leases, BMC VirtualMedia, Core ownership and recovery. |
 | Grace ARM64 boot materials | [Read](arm64-materials.md) | [阅读](arm64-materials.zh-CN.md) | Generation requirements, pinned payload, packaging and hardware acceptance. |
 | Unified source build | [Read](source-build.md) | [阅读](source-build.zh-CN.md) | Maintained main commits, Core/libredfish/Scout/Boot/PXEye and build locks. |

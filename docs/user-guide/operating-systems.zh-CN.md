@@ -70,7 +70,9 @@ product_version: "0.21.26"
 - 当前支持 Ubuntu Server 自动安装；其他安装器或缺少标准 `/.disk/info`、`/casper/vmlinuz`、`/casper/initrd` 的 ISO 需另行适配。
 - ARM64 ISO 登记成功只代表材料已准备；主机还需匹配的 ARM64 EFI、Scout 及安装方案。
 - 有活动安装任务引用的 OS 不能停用、重新准备或取消。需要更新材料时导入独立版本。
+- 已发布的安装方案固定引用 OS 的安装身份（OS ID、架构、安装器、版本，以及各安装材料的名称、大小和 SHA256），与站点模式无关。登记、状态、探测、ISO 参数策略和模式切换不会使方案失效；安装材料变化会使其失效，需重新发布。由旧版本发布的方案会提示“方案由旧版本发布，需重新发布一次”。
 - **取消此版本**会删除本版本准备文件；服务器来源 ISO 保留。NICo 既有记录不等于 PXEye 已准备完整材料。
+- HTTP 装机模式下 ISO 内核参数自动选择，页面不提供手工开关。若任务曾自动回退为通用参数，该 OS 行显示“装机兼容模式”及**清除回退标记**按钮；更换 ISO 或排除问题后点击，清除标记并重新检测。应急时可调用 API `POST /api/operating-systems/iso-param`（`auto`/`force_url`）和 `POST /api/operating-systems/redetect`，详见 [HTTP Boot 内核参数](../http-boot-kernel-parameters.zh-CN.md)。
 - 材料服务检查从 PXEye 发起；现场仍须验证待安装主机的下载路径。
 
 相关：[安装方案](installation-profiles.zh-CN.md) · [安装任务](installation-tasks.zh-CN.md) · [装机前检查](../pre-installation-checklist.zh-CN.md)

@@ -26,6 +26,14 @@ class CommandRoutes:
         if path == "/api/topology-layout":
             layout = normalize_topology_layout(self.app, body)
             return self.respond(200, self.app.store.save_topology_layout(layout))
+        if path == "/api/equipment/registration-serial":
+            from pxeye.services.registration import read_serial
+
+            return self.respond(200, read_serial(self.app.equipment, body))
+        if path == "/api/device-plans/save" and "registration" in body:
+            from pxeye.services.registration import register
+
+            return self.respond(200, self.app.plan(lambda: register(self.app.equipment, body)))
         if path.startswith("/api/equipment-planning/"):
             from pxeye.services.equipment_planning import EquipmentPlanning
             from pxeye.services.interface_planning import InterfacePlanning
@@ -143,6 +151,10 @@ class CommandRoutes:
             return self.respond(200, self.app.os_library.operate("recover", body, "operator"))
         if path == "/api/operating-systems/cancel":
             return self.respond(200, self.app.os_library.operate("cancel", body, "operator"))
+        if path == "/api/operating-systems/iso-param":
+            return self.respond(200, self.app.os_library.set_iso_policy(body))
+        if path == "/api/operating-systems/redetect":
+            return self.respond(202, self.app.os_library.redetect(body))
         if path == "/api/operating-systems/register":
             return self.respond(200, self.app.os_library.operate("register", body, "operator"))
         if path == "/api/operating-systems/activate":

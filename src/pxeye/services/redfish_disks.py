@@ -12,7 +12,12 @@ def _media(report):
     return value if value in ("SSD", "HDD", "SMR", "Optane") else None
 
 
-def _row(report, media_type):
+def _protocol(report):
+    value = report.get("Protocol")
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _row(report, media_type, protocol=None):
     capacity = report.get("CapacityBytes")
     return {
         "name": report.get("Name") or report.get("DisplayName"),
@@ -20,6 +25,7 @@ def _row(report, media_type):
         "capacity_bytes": capacity if type(capacity) is int and capacity > 0 else None,
         "media_type": media_type,
         "serial": report.get("SerialNumber"),
+        "protocol": protocol,
     }
 
 
@@ -68,7 +74,9 @@ def collect_disks(read, system):
             kind = _media(volume)
             if not kind and media and None not in media:
                 kind = " / ".join(sorted(media))
-            rows.append(_row(volume, kind))
+            protocols = {_protocol(fetch({"@odata.id": uri})) for uri in refs}
+            protocol = next(iter(protocols)) if len(protocols) == 1 else None
+            rows.append(_row(volume, kind, protocol))
         for path, drive in drives.items():
             if drive.get("Status", {}).get("State") == "Absent":
                 continue
@@ -87,7 +95,7 @@ def collect_disks(read, system):
                 continue
             standalone[path] = drive
     rows.extend(
-        _row(drive, _media(drive)) for path, drive in standalone.items() if path not in claimed
+        _row(drive, _media(drive), _protocol(drive)) for path, drive in standalone.items() if path not in claimed
     )
     hidden_serials = {fetch({"@odata.id": path}).get("SerialNumber") for path in claimed}
     return {"rows": rows, "member_serials": sorted(value for value in hidden_serials if value)}

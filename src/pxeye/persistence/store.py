@@ -64,6 +64,30 @@ class Store:
                 CREATE TABLE IF NOT EXISTS topology_layout (
                     id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL, updated REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS action_ledger (
+                    id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL, task_id TEXT,
+                    serial TEXT, action_type TEXT NOT NULL, purpose TEXT, state TEXT NOT NULL,
+                    data TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS action_ledger_key ON action_ledger(idempotency_key);
+                CREATE INDEX IF NOT EXISTS action_ledger_task ON action_ledger(task_id, action_type);
+                CREATE INDEX IF NOT EXISTS action_ledger_state ON action_ledger(state);
+                CREATE TABLE IF NOT EXISTS action_grants (
+                    grant_id TEXT PRIMARY KEY, kind TEXT NOT NULL, task_id TEXT,
+                    action_type TEXT NOT NULL, mode_revision TEXT, expires REAL NOT NULL,
+                    max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0,
+                    data TEXT NOT NULL, created REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS boot_claims (
+                    id TEXT PRIMARY KEY, task_id TEXT NOT NULL, serial TEXT NOT NULL,
+                    state TEXT NOT NULL, data TEXT NOT NULL, created REAL NOT NULL,
+                    updated REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS boot_claims_serial ON boot_claims(serial, state);
+                CREATE TABLE IF NOT EXISTS boot_tokens (
+                    token_hash TEXT PRIMARY KEY, claim_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                    expires REAL NOT NULL, used REAL, data TEXT NOT NULL DEFAULT '{}'
+                );
             """)
             db.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version,applied) VALUES(1,?)",
@@ -71,6 +95,11 @@ class Store:
             )
             db.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version,applied) VALUES(2,?)",
+                (time.time(),),
+            )
+            # v3 is purely additive: action ledger/grants and HTTP boot claims/tokens.
+            db.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version,applied) VALUES(3,?)",
                 (time.time(),),
             )
 
@@ -139,10 +168,10 @@ class Store:
                     or saved_close.get("at", 0) > incoming_close.get("at", 0)
                     or (
                         saved_close.get("at") == incoming_close.get("at")
-                        and {"requested": 0, "failed": 1, "completed": 1}.get(
+                        and {"requested": 0, "closing": 1, "failed": 2, "completed": 2}.get(
                             saved_close.get("state"), 0
                         )
-                        > {"requested": 0, "failed": 1, "completed": 1}.get(
+                        > {"requested": 0, "closing": 1, "failed": 2, "completed": 2}.get(
                             incoming_close.get("state"), 0
                         )
                     )
@@ -311,3 +340,197 @@ class Store:
                 raise ValueError("设备已有活动任务；不能重复提交。") from None
             db.execute("UPDATE preflights SET used=1 WHERE id=?", (check_id,))
             return task, True
+
+    # ---- v3: action ledger ------------------------------------------------------------
+    # Idempotency semantics of ledger_begin: a row with the same key in confirmed state is
+    # returned (created=False, never resend); intended/sent/unknown blocks (created=False);
+    # denied/failed_not_sent/ungated rows do not block a fresh attempt.
+    _SETTLED = ("denied", "failed_not_sent", "ungated_write")
+
+    @staticmethod
+    def _ledger(row):
+        entry = json.loads(row["data"])
+        entry.update(id=row["id"], state=row["state"])
+        return entry
+
+    def ledger_begin(self, entry):
+        """Insert an intent row. Returns ``(entry, created)``; see semantics above."""
+        now = time.time()
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for row in db.execute(
+                "SELECT * FROM action_ledger WHERE idempotency_key=? ORDER BY created DESC",
+                (entry["idempotency_key"],),
+            ):
+                if row["state"] not in self._SETTLED:
+                    return self._ledger(row), False
+            db.execute(
+                "INSERT INTO action_ledger(id,idempotency_key,task_id,serial,action_type,purpose,"
+                "state,data,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    entry["id"],
+                    entry["idempotency_key"],
+                    entry.get("task_id"),
+                    entry.get("serial"),
+                    entry["action_type"],
+                    entry.get("purpose"),
+                    entry["state"],
+                    json.dumps(entry, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return entry, True
+
+    def ledger_update(self, ledger_id, state, **fields):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM action_ledger WHERE id=?", (ledger_id,)).fetchone()
+            if not row:
+                raise KeyError(ledger_id)
+            entry = json.loads(row["data"])
+            entry.update(fields, state=state)
+            db.execute(
+                "UPDATE action_ledger SET state=?,data=?,updated=? WHERE id=?",
+                (state, json.dumps(entry, ensure_ascii=False), time.time(), ledger_id),
+            )
+        return entry | {"id": ledger_id}
+
+    def ledger_get(self, ledger_id):
+        with self.db() as db:
+            row = db.execute("SELECT * FROM action_ledger WHERE id=?", (ledger_id,)).fetchone()
+            return self._ledger(row) if row else None
+
+    def ledger_list(self, *, task_id=None, serial=None, state=None, limit=200):
+        clauses, args = [], []
+        for column, value in (("task_id", task_id), ("serial", serial), ("state", state)):
+            if value is not None:
+                clauses.append(column + "=?")
+                args.append(value)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self.db() as db:
+            rows = db.execute(
+                "SELECT * FROM action_ledger" + where + " ORDER BY created DESC LIMIT ?",
+                (*args, int(limit)),
+            ).fetchall()
+            return [self._ledger(r) for r in rows]
+
+    def ledger_count(self, task_id, action_type, purpose=None, states=None):
+        states = tuple(states or ("intended", "sent", "confirmed", "unknown"))
+        sql = "SELECT COUNT(*) FROM action_ledger WHERE task_id=? AND action_type=?"
+        args = [task_id, action_type]
+        if purpose is not None:
+            sql += " AND purpose=?"
+            args.append(purpose)
+        sql += " AND state IN (%s)" % ",".join("?" * len(states))
+        with self.db() as db:
+            return db.execute(sql, (*args, *states)).fetchone()[0]
+
+    def ledger_unresolved(self, *, task_id=None, serial=None, action_type=None):
+        """Rows whose write may have been sent but not confirmed."""
+        sql = "SELECT * FROM action_ledger WHERE state IN ('intended','sent','unknown')"
+        args = []
+        for column, value in (("task_id", task_id), ("serial", serial), ("action_type", action_type)):
+            if value is not None:
+                sql += " AND %s=?" % column
+                args.append(value)
+        with self.db() as db:
+            return [self._ledger(r) for r in db.execute(sql, args).fetchall()]
+
+    # ---- v3: grants ---------------------------------------------------------------------
+    def grant_put(self, grant):
+        with self.db() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO action_grants(grant_id,kind,task_id,action_type,"
+                "mode_revision,expires,max_uses,uses,data,created) VALUES(?,?,?,?,?,?,?,0,?,?)",
+                (
+                    grant["grant_id"],
+                    grant.get("kind", "task"),
+                    grant.get("task_id"),
+                    grant["action_type"],
+                    grant.get("mode_revision"),
+                    grant["expires"],
+                    int(grant.get("max_uses", 1)),
+                    json.dumps(grant, ensure_ascii=False),
+                    time.time(),
+                ),
+            )
+
+    def grant_get(self, grant_id):
+        with self.db() as db:
+            row = db.execute("SELECT * FROM action_grants WHERE grant_id=?", (grant_id,)).fetchone()
+            if not row:
+                return None
+            return json.loads(row["data"]) | {"uses": row["uses"], "max_uses": row["max_uses"]}
+
+    def grant_consume(self, grant_id):
+        """Atomically use one slot of an unexpired grant; False if exhausted/expired/missing."""
+        with self.db() as db:
+            cursor = db.execute(
+                "UPDATE action_grants SET uses=uses+1 WHERE grant_id=? AND uses<max_uses AND expires>?",
+                (grant_id, time.time()),
+            )
+            return cursor.rowcount == 1
+
+    # ---- v3: HTTP boot claims and one-time tokens ---------------------------------------
+    def boot_claim_put(self, claim):
+        now = time.time()
+        with self.db() as db:
+            db.execute(
+                "INSERT INTO boot_claims(id,task_id,serial,state,data,created,updated) "
+                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,"
+                "data=excluded.data,updated=excluded.updated",
+                (
+                    claim["id"],
+                    claim["task_id"],
+                    claim["serial"],
+                    claim["state"],
+                    json.dumps(claim, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+
+    def boot_claim_get(self, claim_id):
+        with self.db() as db:
+            row = db.execute("SELECT data,state FROM boot_claims WHERE id=?", (claim_id,)).fetchone()
+            return (json.loads(row["data"]) | {"state": row["state"]}) if row else None
+
+    def boot_claims(self, *, serial=None, task_id=None, states=None):
+        sql, args = "SELECT data,state FROM boot_claims WHERE 1=1", []
+        if serial is not None:
+            sql += " AND serial=?"
+            args.append(serial)
+        if task_id is not None:
+            sql += " AND task_id=?"
+            args.append(task_id)
+        if states:
+            sql += " AND state IN (%s)" % ",".join("?" * len(states))
+            args.extend(states)
+        with self.db() as db:
+            return [
+                json.loads(r["data"]) | {"state": r["state"]}
+                for r in db.execute(sql + " ORDER BY created DESC", args).fetchall()
+            ]
+
+    def boot_token_put(self, token_hash, claim_id, task_id, expires, data=None):
+        """Store only the hash of the token; the clear token is never persisted."""
+        with self.db() as db:
+            db.execute(
+                "INSERT INTO boot_tokens(token_hash,claim_id,task_id,expires,data) VALUES(?,?,?,?,?)",
+                (token_hash, claim_id, task_id, expires, json.dumps(data or {})),
+            )
+
+    def boot_token_consume(self, token_hash):
+        """One-time use. Returns the claim/task ids, or None if unknown/expired/used."""
+        now = time.time()
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT * FROM boot_tokens WHERE token_hash=? AND used IS NULL AND expires>?",
+                (token_hash, now),
+            ).fetchone()
+            if not row:
+                return None
+            db.execute("UPDATE boot_tokens SET used=? WHERE token_hash=?", (now, token_hash))
+            return {"claim_id": row["claim_id"], "task_id": row["task_id"]}
