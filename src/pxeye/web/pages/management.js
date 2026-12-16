@@ -19,12 +19,27 @@ const osStates = {
 };
 async function loadOS() {
   state.osLibrary = await api("/api/operating-systems");
+  try {
+    state.installMode = await api("/api/site/install-mode");
+  } catch {}
 }
 async function loadCandidates() {
   state.candidates = await api("/api/discovery/candidates");
 }
+function isoParamNote(o, httpMode) {
+  if (!httpMode || !o.iso_url_unavailable) return "";
+  return '<span class="live-small">装机兼容模式：已自动改用通用 ISO 参数</span>';
+}
+function isoParamButtons(o, httpMode) {
+  if (!httpMode || !o.iso_url_unavailable) return "";
+  return (
+    '<span class="live-small">上次装机自动改用了兼容参数；如已更换 ISO 或排除问题，可清除标记并重新检测。</span>' +
+    button("清除回退标记", "os-redetect", false, `data-id="${esc(o.id)}"`)
+  );
+}
 function osPage() {
   const data = state.osLibrary;
+  const httpMode = state.installMode?.mode === "http";
 
   return (
     heading(
@@ -41,7 +56,7 @@ function osPage() {
           ["OS 版本 / 架构", "准备状态", "NICo 状态", "操作"],
           data.operating_systems.map(
             (o) =>
-              `<tr><td><button class="link-button" data-live="os-detail" data-id="${esc(o.id)}">${esc(o.name)}</button><span class="live-small">${esc(o.architecture || "等待识别")}</span></td><td>${badge(osStates[o.status] || o.status, o.status === "failed" ? "red" : "gray")}<span class="live-small">${["uploading", "importing"].includes(o.status) ? Math.floor((100 * o.received) / o.size) + "% · " : ""}${esc(o.error || "")}</span></td><td>${o.native ? badge(o.native.is_active ? "已启用" : "未启用", o.native.is_active ? "green" : "gray") : "尚未登记"}${o.usage?.length ? `<span class="live-small">活动任务：${o.usage.map((t) => esc(t.id)).join("、")}</span>` : ""}</td><td>${o.status === "uploading" ? button("继续上传", "os-resume", false, `data-id="${esc(o.id)}"`) : ""}${["failed", "needs_attention"].includes(o.status) ? button("核对 / 重新准备", "os-recover", false, `data-id="${esc(o.id)}"`) : ""}${["uploading", "failed", "prepared"].includes(o.status) || (o.status === "needs_attention" && o.pending_operation === "import") ? button("取消此版本", "os-cancel", false, `data-id="${esc(o.id)}"`) : ""}${o.status === "prepared" ? button("继续准备并登记", "os-register", true, `data-id="${esc(o.id)}"`) : ""}${o.status === "registered" ? button(o.native?.is_active ? "停用" : "设为可用", "os-activate", false, `data-id="${esc(o.id)}" ${o.native?.is_active && o.disable_reason ? 'disabled title="' + esc(o.disable_reason) + '"' : ""}`) : ""}</td></tr>`,
+              `<tr><td><button class="link-button" data-live="os-detail" data-id="${esc(o.id)}">${esc(o.name)}</button><span class="live-small">${esc(o.architecture || "等待识别")}</span></td><td>${badge(httpMode && o.status === "prepared" ? "已准备（本地）" : osStates[o.status] || o.status, o.status === "failed" ? "red" : "gray")}<span class="live-small">${["uploading", "importing"].includes(o.status) ? Math.floor((100 * o.received) / o.size) + "% · " : ""}${esc(o.error || "")}</span>${isoParamNote(o, httpMode)}</td><td>${o.native ? badge(o.native.is_active ? "已启用" : "未启用", o.native.is_active ? "green" : "gray") : "尚未登记"}${o.usage?.length ? `<span class="live-small">活动任务：${o.usage.map((t) => esc(t.id)).join("、")}</span>` : ""}</td><td>${isoParamButtons(o, httpMode)}${o.status === "uploading" ? button("继续上传", "os-resume", false, `data-id="${esc(o.id)}"`) : ""}${["failed", "needs_attention"].includes(o.status) ? button("核对 / 重新准备", "os-recover", false, `data-id="${esc(o.id)}"`) : ""}${["uploading", "failed", "prepared"].includes(o.status) || (o.status === "needs_attention" && o.pending_operation === "import") ? button("取消此版本", "os-cancel", false, `data-id="${esc(o.id)}"`) : ""}${o.status === "prepared" && !httpMode ? button("继续准备并登记", "os-register", true, `data-id="${esc(o.id)}"`) : ""}${o.status === "registered" ? button(o.native?.is_active ? "停用" : "设为可用", "os-activate", false, `data-id="${esc(o.id)}" ${o.native?.is_active && o.disable_reason ? 'disabled title="' + esc(o.disable_reason) + '"' : ""}`) : ""}</td></tr>`,
           ),
         )
       : '<div class="live-empty">正在读取 OS 版本…</div>') +
@@ -117,7 +132,7 @@ async function osImportDialog() {
   modal(
     "使用服务器 ISO",
     "操作系统管理",
-    `<div class="live-form">${inputField("os-name", "OS 版本名称", "", 'maxlength="100"')}${selectField("os-source-file", "目录中的 ISO", [["", "请选择 ISO"], ...choices], "")}${inputField("os-sha", "SHA256 校验值（可选）", "")}<p class="live-small">导入后自动准备并登记到 NICo；源 ISO 保留。完成后设为可用。</p>${data.sources.map((s) => `<div class="live-note">${esc(s.name)}：${esc(s.error || s.note || s.files.length + " 个可选 ISO")}</div>`).join("")}${!data.sources.length ? '<div class="live-note">未配置 ISO 目录，请管理员挂载目录后刷新。</div>' : ""}${!data.import_enabled ? '<div class="live-error">未配置 PXE 文件发布服务，请联系管理员。</div>' : ""}<div id="resource-error" class="live-error" role="alert"></div></div>`,
+    `<div class="live-form">${inputField("os-name", "OS 版本名称", "", 'maxlength="100"')}${selectField("os-source-file", "目录中的 ISO", [["", "请选择 ISO"], ...choices], "")}${inputField("os-sha", "SHA256 校验值（可选）", "")}<p class="live-small">${state.installMode?.mode === "http" ? "导入后仅在 PXEye 本地准备，不登记到 NICo；源 ISO 保留。" : "导入后自动准备并登记到 NICo；源 ISO 保留。完成后设为可用。"}</p>${data.sources.map((s) => `<div class="live-note">${esc(s.name)}：${esc(s.error || s.note || s.files.length + " 个可选 ISO")}</div>`).join("")}${!data.sources.length ? '<div class="live-note">未配置 ISO 目录，请管理员挂载目录后刷新。</div>' : ""}${!data.import_enabled ? '<div class="live-error">未配置 PXE 文件发布服务，请联系管理员。</div>' : ""}<div id="resource-error" class="live-error" role="alert"></div></div>`,
     button("关闭", "close") +
       button(
         "导入并准备",
@@ -378,8 +393,6 @@ async function deviceDialog(id) {
   }
   const row = state.wizard.row;
   if (row) {
-    const bmc = row.bmc_address || {};
-    const bmcIndex = state.wizard.nics.findIndex((n) => n.role === "host_bmc");
     const bmcNetworks = state.networks.networks.filter(
       (n) => n.segment_type === "UNDERLAY" && n.name !== "static-assignments",
     );
@@ -395,7 +408,7 @@ async function deviceDialog(id) {
         "afterend",
         selectField(
           "dev-bmc-network",
-          "BMC 规划子网",
+          "规划子网",
           [
             ["", "选择已准备的 BMC 子网"],
             ...bmcNetworks.map((n) => [
@@ -406,19 +419,6 @@ async function deviceDialog(id) {
           bmcNetwork,
         ),
       );
-    $("#dev-bmc-ip").insertAdjacentHTML(
-      "beforebegin",
-      `<span class="live-small">当前地址 ${esc(row.bmc_ip || "暂无地址")}${bmc.status && !["unverified", "verified"].includes(bmc.status) ? " · " + esc(bmcAddressLabel(bmc.status)) : ""}</span>`,
-    );
-    $("#dev-bmc-ip").insertAdjacentHTML(
-      "afterend",
-      button(
-        "使用当前地址",
-        "bmc-use-current",
-        false,
-        `data-ip="${esc(row.bmc_ip || "")}" ${row.bmc_ip ? "" : "disabled"}`,
-      ),
-    );
     state.wizard.nics.forEach((n, i) => {
       if (n.role === "host_bmc") $(`[data-nic="${i}"]`).hidden = true;
     });
@@ -430,7 +430,7 @@ async function deviceDialog(id) {
         "afterend",
         selectField(
           "dev-bmc-network",
-          "BMC 规划子网",
+          "规划子网",
           [
             ["", "稍后选择"],
             ...state.networks.networks
@@ -491,10 +491,10 @@ async function deviceDialog(id) {
   );
   const list = $("#nic-list"),
     section = list.closest("section");
-  section.querySelector("h3").textContent = "其他网卡";
+  section.querySelector("h3").remove();
   const details = document.createElement("details");
   details.id = "all-nics";
-  details.innerHTML = `<summary>全部网卡（${state.wizard.nics.filter((n) => n.role !== "host_bmc").length} 个主机接口）</summary>`;
+  details.innerHTML = `<summary>网卡配置（${state.wizard.nics.filter((n) => n.role !== "host_bmc").length}）</summary>`;
   section.insertBefore(details, list);
   details.append(list);
   section.querySelector('[data-live="nic-add"]') &&
@@ -504,24 +504,28 @@ async function deviceDialog(id) {
     state.wizard.nics.find((n) => n.role === "host" && n.primary)
       ?.mac_address || "";
   const main = document.createElement("section");
-  main.className = "subsection";
+  main.className = "subsection plan-network";
   main.innerHTML =
-    '<h3>主机管理与启动口</h3><div class="live-editor-grid">' +
+    '<h3>主机网络</h3><div class="live-editor-grid">' +
     selectField(
       "dev-primary-mac",
-      "启动网卡 MAC",
+      "主启动网卡",
       [
         ["", "稍后选择"],
         ...state.wizard.nics
           .filter((n) => n.role !== "host_bmc")
           .map((n) => [
             n.mac_address,
-            n.mac_address + " · " + nicSource(n.mac_address),
+            n.mac_address,
           ]),
       ],
       primary,
     ) +
-    inputField("dev-host-ip", "管理 IP", "") +
+    inputField("dev-host-ip", "主机管理 IP", "") +
+    (httpModeSite()
+      ? inputField("dev-host-mask", "子网掩码", "", 'placeholder="如 255.255.255.0"') +
+        inputField("dev-host-gateway", "网关", "")
+      : "") +
     selectField(
       "dev-host-network",
       "管理子网",
@@ -540,7 +544,7 @@ async function deviceDialog(id) {
       ],
       "",
     ) +
-    '</div><p class="live-small">选择用于网络引导及 OS 管理的网卡。</p>';
+    "</div>";
   section.before(main);
   loadPrimaryPlan();
   const install = $("#intent-hostname").closest("section");
@@ -549,22 +553,28 @@ async function deviceDialog(id) {
   refreshIntentDefaults();
   const top = $(".modal-body > .live-editor-grid");
   const identity = document.createElement("section");
-  identity.className = "subsection";
+  top.closest(".modal").classList.add("plan-editor");
+  identity.className = "subsection plan-identity";
   identity.innerHTML = '<h3>设备信息</h3><div class="live-editor-grid"></div>';
   const bmcSection = document.createElement("section");
-  bmcSection.className = "subsection";
+  bmcSection.className = "subsection plan-bmc";
+  const status = row?.bmc_address?.status;
+  const current = row
+    ? `<span>当前 IP ${esc(row.bmc_ip || "未获取")}${status && !["unverified", "verified"].includes(status) ? " · " + esc(bmcAddressLabel(status)) : ""}</span>
+       ${button("沿用当前 IP", "bmc-use-current", false, `data-ip="${esc(row.bmc_ip || "")}" ${row.bmc_ip ? "" : "disabled"}`)}`
+    : "";
   bmcSection.innerHTML =
-    '<h3>BMC 地址与登录</h3><div class="live-editor-grid"></div>';
+    `<header class="plan-heading"><h3>BMC 配置</h3>${current}</header><div class="live-editor-grid"></div>`;
   for (const id of ["dev-serial", "dev-name", "dev-rack", "dev-mac"]) {
     const label = $("#" + id)?.closest("label");
     if (label) identity.querySelector("div").append(label);
   }
   for (const id of [
-    "dev-user",
-    "dev-password",
     "dev-bmc-ip",
     "dev-bmc-allocation",
     "dev-bmc-network",
+    "dev-user",
+    "dev-password",
   ]) {
     const label = $("#" + id)?.closest("label");
     if (label) bmcSection.querySelector("div").append(label);
@@ -573,12 +583,26 @@ async function deviceDialog(id) {
     top.before(identity, bmcSection);
     if (!top.children.length) top.remove();
   }
+  if (httpModeSite()) {
+    // HTTP mode has no NICo subnets; the BMC credential of a locally registered device lives in a
+    // server-side 0600 file and is never edited (or stored in the plan) here.
+    for (const id of ["dev-host-network", "dev-bmc-network"])
+      $("#" + id)?.closest("label")?.setAttribute("hidden", "");
+    // Every plan, whatever its source: the credential is never entered or stored in the plan.
+    for (const id of ["dev-user", "dev-password"]) {
+      const field = $("#" + id);
+      field?.removeAttribute("required");
+      field?.closest("label")?.setAttribute("hidden", "");
+    }
+    bmcSection.insertAdjacentHTML(
+      "beforeend",
+      '<p class="live-small">如需更换 BMC 账号或密码，请在「设备登记」中重新登记。</p>',
+    );
+  }
   $("#live-dialog-title").textContent = row ? "编辑设备规划" : "新增设备规划";
-  $("#resource-error").before(
-    Object.assign(document.createElement("p"), {
-      className: "live-small",
-      textContent: "保存规划，在安装时应用。BMC 改址需单独执行。",
-    }),
+  $(".plan-editor .modal-footer").insertAdjacentHTML(
+    "afterbegin",
+    '<span class="live-small">规划将在下次装机时生效。BMC 地址变更需单独执行。</span>',
   );
 }
 function intentRequest(w, m) {
@@ -734,6 +758,13 @@ registerActions(
         render();
         return;
       }
+      if (action === "os-redetect") {
+        el.disabled = true;
+        await api("/api/operating-systems/redetect", { id: el.dataset.id });
+        await loadOS();
+        render();
+        return;
+      }
       if (action === "os-register") {
         const o = state.osLibrary.operating_systems.find(
           (o) => o.id === el.dataset.id,
@@ -828,7 +859,7 @@ function nicSource(mac) {
       ? "CSV 导入"
       : source?.source === "manual"
         ? "手工添加"
-        : "已声明 · 来源待核对";
+        : "来源未知";
 }
 function wrapNicDetails() {
   document.querySelectorAll("#nic-list [data-nic]").forEach((el) => {
@@ -856,6 +887,12 @@ function loadPrimaryPlan() {
   $("#dev-host-network").value = key;
   $("#dev-host-ip").disabled = index < 0;
   $("#dev-host-network").disabled = index < 0;
+  if ($("#dev-host-mask")) {
+    // HTTP mode: static mask and gateway are typed here, there is no NICo subnet to inherit from.
+    $("#dev-host-mask").value = index >= 0 ? $("#nic-mask-" + index).value : "";
+    $("#dev-host-gateway").value = index >= 0 ? $("#nic-gateway-" + index).value : "";
+    $("#dev-host-mask").disabled = $("#dev-host-gateway").disabled = index < 0;
+  }
 }
 function syncPrimaryPlan() {
   const mac = $("#dev-primary-mac")?.value;
@@ -865,6 +902,10 @@ function syncPrimaryPlan() {
     if (n.mac_address === mac) {
       $("#nic-ip-" + i).value = $("#dev-host-ip").value.trim();
       $("#nic-network-" + i).value = $("#dev-host-network").value;
+      if ($("#dev-host-mask")) {
+        $("#nic-mask-" + i).value = $("#dev-host-mask").value.trim();
+        $("#nic-gateway-" + i).value = $("#dev-host-gateway").value.trim();
+      }
       if ($("#dev-host-ip").value.trim())
         $("#nic-allocation-" + i).value = "fixed";
     }
@@ -874,7 +915,11 @@ observeUI(
   "input",
   "management.js",
   (e) => {
-    if (state.wizard?.nics && e.target.id === "dev-host-ip") syncPrimaryPlan();
+    if (
+      state.wizard?.nics &&
+      ["dev-host-ip", "dev-host-mask", "dev-host-gateway"].includes(e.target.id)
+    )
+      syncPrimaryPlan();
   },
   false,
 );

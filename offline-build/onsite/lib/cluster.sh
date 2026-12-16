@@ -111,6 +111,9 @@ check_namespace_resources() {
         def system($r):
             ($r.kind == "ServiceAccount" and $r.metadata.name == "default") or
             ($r.kind == "ConfigMap" and $r.metadata.name == "kube-root-ca.crt") or
+            # Istio publishes its root certificate and revocation list into every namespace.
+            ($r.kind == "ConfigMap" and ($r.metadata.name == "istio-ca-root-cert" or $r.metadata.name == "istio-ca-crl") and
+             $r.metadata.labels["istio.io/config"] == "true") or
             ($r.kind == "Secret" and $r.type == "kubernetes.io/service-account-token" and
              $r.metadata.annotations["kubernetes.io/service-account.name"] == "default");
         def flag($args; $name):

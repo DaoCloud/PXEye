@@ -4,6 +4,7 @@ import fcntl
 import base64
 import copy
 import json
+import logging
 import os
 import socket
 import ssl
@@ -14,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from pxeye.services.execution import Adapter
+from pxeye.services.action_gateway import ActionGateway
 from pxeye.installation.executor import Executor
 from pxeye.services.tasks import TaskCoordinator
 from pxeye.persistence.store import get_store
@@ -22,6 +24,8 @@ from pxeye.common import atomic_json
 from pxeye.services.onboarding import Onboarding
 from pxeye.services.os_library import OSLibrary
 from pxeye.services.discovery import Discovery
+from pxeye.services.local_registry import LocalRegistry
+from pxeye.services import install_mode
 from pxeye.services.device_config import DeviceConfig
 from pxeye.services.bmc_addresses import BMCAddresses
 from pxeye.services.profiles import InstallProfiles
@@ -66,7 +70,11 @@ class Application:
         except (OSError, ValueError):
             self.site_bootstrap_state = {}
         self.store = get_store(Path(data_dir) / "console.sqlite3")
+        self.adapter.gateway = ActionGateway(self.adapter, self.store)
+        # HTTP-mode device registration is independent of Core: it only needs the local store.
+        self.local_registry = LocalRegistry(self.adapter, Resources(self.adapter, self.store), self.store)
         self.executor = Executor(self.adapter, self.store)
+        self._migrate_plan_credentials()
         self._bind_core_services()
         self.static = Path(static_dir)
         self.auth = json.loads((Path(secret_dir) / "auth.json").read_text())
@@ -99,6 +107,23 @@ class Application:
                     name="pxeye-site-bootstrap",
                 ).start()
 
+    def _migrate_plan_credentials(self):
+        """Idempotent start-up move of legacy plaintext BMC passwords (see DevicePlans)."""
+        from pxeye.services.device_plans import DevicePlans
+
+        try:
+            report = DevicePlans(self.adapter, self.local_registry.resources).migrate_credentials()
+        except Exception as error:  # noqa: BLE001 - never block startup on the migration
+            logging.getLogger("pxeye.device_plans").error(
+                "plan credential migration aborted: %s", type(error).__name__
+            )
+            return
+        if report["moved"] or report["files"] or report["failed"] or report["file_errors"]:
+            logging.getLogger("pxeye.device_plans").warning(
+                "plan credential migration: moved=%d scrubbed_files=%d failed=%s file_errors=%s",
+                report["moved"], report["files"], report["failed"], report["file_errors"],
+            )
+
     def _bind_core_services(self):
         config = self.config
         self.resources = Resources(self.adapter, self.store) if config.get("core_url") else None
@@ -126,6 +151,8 @@ class Application:
         self.current_systems = (
             CurrentSystems(self.adapter, self.resources, self.store) if self.resources else None
         )
+        if self.os_library:
+            self.os_library.backfill_capabilities()  # HTTP mode only; read-only, background
         self.adapter.resources = self.resources
         self.adapter.device_config = self.device_config
         self.adapter.profiles = self.profiles
@@ -186,6 +213,12 @@ class Application:
         except (RuntimeError, ValueError, OSError):
             pass
 
+    def install_mode_name(self):
+        try:
+            return install_mode.snapshot(self.adapter)["mode"]
+        except install_mode.ModeForbidden:
+            return None
+
     def readiness(self):
         identity = all(
             (self.adapter.core_secrets / name).is_file()
@@ -194,6 +227,7 @@ class Application:
         return {
             "business_available": bool(self.config.get("core_url") and identity and self.resources),
             "core_configured": bool(self.config.get("core_url")),
+            "install_mode": self.install_mode_name(),
             "site_name": self.config["site"]["name"],
             "deployment_enabled": bool(self.config.get("nico_deployment", {}).get("enabled")),
             "site_bootstrap": getattr(self, "site_bootstrap_state", {}),
@@ -734,6 +768,9 @@ class Application:
 
     def submit(self, body, actor):
         return self.coordinator.submit(body, actor)
+
+    def switch_install_mode(self, *args, **kwargs):
+        return self.coordinator.switch_install_mode(*args, **kwargs)
 
     def ensure_executable(self, serial):
         return self.coordinator.ensure_executable(serial)

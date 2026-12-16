@@ -10,6 +10,7 @@ from pxeye.clients.redfish import REDFISH_DEADLINE
 from pxeye.clients.errors import RedfishRequestError
 from pxeye.common import redact
 from pxeye.common import digest
+from pxeye.installation import local_inventory
 
 PHASES = [
     ("check", "检查地址与身份"),
@@ -231,6 +232,7 @@ class BMCJobs:
         return identity
 
     def synchronize(self, record, row):
+        local_inventory.require_native(self.adapter, "同步 NICo 静态地址与声明")
         a = self.addresses
         self.adapter.rpc(
             "AssignStaticAddress",
@@ -320,6 +322,7 @@ class BMCJobs:
         self.step(record, "sync", "completed", "管理联系地址与 NICo 静态分配已同步。")
 
     def run(self, key):
+        local_inventory.require_native(self.adapter, "更新 BMC 地址会预留 NICo 静态地址")
         a = self.addresses
         record = a.record("operations", key)
         phase = "check"
@@ -364,12 +367,16 @@ class BMCJobs:
                 ],
             }
             try:
+                interface = self.adapter.redfish_request(
+                    record["current_ip"], record["nic_path"], credential
+                )
                 response = self.adapter.redfish_request(
                     record["current_ip"],
                     record["nic_path"],
                     credential,
                     method="PATCH",
                     body=payload,
+                    headers={"If-Match": interface.get("etag", "*") or "*"},
                 )
                 record["http_status"] = response.get("status")
                 record["task_path"] = response.get("location", "")

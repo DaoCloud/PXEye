@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from pxeye.common import atomic_json
+from pxeye.services import install_mode
 
 
 def canonical(value):
@@ -81,7 +82,37 @@ def inject(adapter, ai, device, task):
     )
     late = "python3 /run/nico-ui-observer.py identity # NICO_UI_HOSTKEY " + task["id"]
     ai.setdefault("late-commands", []).append(late)
+    gate = (task.get("http") or {}).get("gate_cfg")
+    if install_mode.task_mode(task) == "http" and gate:
+        inject_gate(ai, binding, dict(gate, key=event_key(adapter, binding)))
     return binding
+
+
+def inject_gate(ai, binding, gate):
+    """Append the erase gate after the observer (so a refusal is still reported).
+
+    ``gate`` carries ``url`` and ``nonce``; the HMAC
+    key is derived here from the task binding (same scheme as installer events).  The
+    configuration travels in the seed and is removed from ``/autoinstall.yaml`` by the gate
+    itself.  The shell fallback runs `reboot -f` on any non-zero exit (nothing is erased).
+    """
+    from pxeye.installation.scripts import script_source
+
+    cfg = {
+        "task_id": binding["task_id"],
+        "attempt": binding["attempt"],
+        "disk_serial": binding["disk_serial"],
+        "url": gate["url"],
+        "nonce": gate["nonce"],
+        "key": gate["key"],
+    }
+    ai.setdefault("user-data", {})["pxeye-gate"] = cfg
+    command = (
+        "python3 - <<'PXEYE_GATE' || { echo PXEYE_GATE_REFUSED > /dev/console; sleep 5; reboot -f; }\n"
+        + script_source("installer_gate.py")
+        + "\nPXEYE_GATE"
+    )
+    ai.setdefault("early-commands", []).append(command)
 
 
 def freeze(adapter, binding, user_data):
@@ -143,7 +174,7 @@ def receive(adapter, store, body):
             "INSERT OR IGNORE INTO installer_events VALUES (?,?,?,?,?)",
             (task["id"], binding["attempt"], event["stage"], json.dumps(event), time.time()),
         )
-    if event["stage"] != "failed":
+    if event["stage"] != "failed" and install_mode.task_mode(task) == "nico":
         from pxeye.services.boot_transport import BootTransport
 
         # A signed event from the running installer proves that the tiny iPXE ISO

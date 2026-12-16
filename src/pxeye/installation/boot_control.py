@@ -125,3 +125,80 @@ def apply(adapter, device, plan):
             actual = actual.get("Boot", {})
         if any(actual.get(k) != v for k, v in expected.items()):
             raise RuntimeError("启动目标未读回确认，不发送重启或重复写请求。")
+
+
+# ---- HTTP boot (HttpBootUri + UefiHttp + Once) ---------------------------------------------
+# These helpers perform exactly one Redfish request each and never decide to retry.  The
+# caller (HttpInstaller) wraps every write in ``ActionGateway.execute`` so the intent is in
+# the ledger before the request is sent; a failed read-back means "do not send a reset".
+
+from pxeye.clients.errors import RedfishRequestError
+from pxeye.installation import http_boot_profile as profiles
+
+
+def _path(device, suffix=""):
+    return device["redfish_system"] + suffix
+
+
+def read(adapter, device, suffix=""):
+    return adapter.redfish_request(
+        device["bmc_ip"], _path(device, suffix), adapter.credentials(device)
+    )
+
+
+def patch(adapter, device, suffix, body):
+    """PATCH with If-Match taken from a fresh GET. A 412 provably did not apply (NotSent)."""
+    from pxeye.services.action_gateway import NotSent
+
+    response = read(adapter, device, suffix)
+    headers = {"If-Match": response["etag"]} if response.get("etag") else None
+    try:
+        return adapter.redfish_request(
+            device["bmc_ip"],
+            _path(device, suffix),
+            adapter.credentials(device),
+            method="PATCH",
+            body=body,
+            headers=headers,
+        )
+    except RedfishRequestError as error:
+        if error.status in (400, 412):
+            not_sent = NotSent(str(error))
+            not_sent.status = error.status
+            raise not_sent from None
+        raise
+
+
+def reset(adapter, device, reset_type):
+    if reset_type not in ("On", "ForceRestart"):
+        raise RuntimeError("HTTP 装机只允许 On/ForceRestart；不执行其他电源动作。")
+    return adapter.redfish_request(
+        device["bmc_ip"],
+        _path(device, "/Actions/ComputerSystem.Reset"),
+        adapter.credentials(device),
+        method="POST",
+        body={"ResetType": reset_type},
+    )
+
+
+def http_once_plan(profile, system, uri):
+    """Plan an HttpBootUri + UefiHttp/Once override; refuse if the BMC lacks the capability."""
+    boot = system.get("Boot", {})
+    if not profiles.allowable_ok(profile, boot):
+        raise RuntimeError("BMC不支持标准Redfish单次 UEFI HTTP 启动。")
+    body = profiles.boot_body(profile, uri)
+    profiles.check_body(profile, body)
+    return {"method": "http-once", "suffix": "", "before": boot, "body": body}
+
+
+def readback_boot(adapter, device, expected_body):
+    actual = read(adapter, device)["data"].get("Boot", {})
+    return profiles.boot_matches(actual, expected_body["Boot"])
+
+
+def apply_boot_body(adapter, device, body):
+    """One PATCH then one read-back. Raises when the read-back differs (caller sends no reset)."""
+    patch(adapter, device, "", body)
+    if not readback_boot(adapter, device, body):
+        raise RuntimeError("启动目标未读回确认，不发送重启或重复写请求。")
+    return True

@@ -70,7 +70,9 @@ This example uses `os_library.directory=/materials`. The first three files are p
 - Ubuntu Server autoinstall is supported. Other installers or ISOs without standard `/.disk/info`, `/casper/vmlinuz` and `/casper/initrd` files need adaptation.
 - Registering an ARM64 ISO confirms material preparation only. Hosts also need matching ARM64 EFI, Scout and installation profiles.
 - An OS referenced by active tasks cannot be disabled, re-prepared or cancelled. Import a separate version for changed media.
+- A published installation profile pins the OS install identity (OS id, architecture, installer, release and the name, size and SHA256 of each install material), independent of site mode. Registration, status, probing, ISO-parameter policy and mode switches do not invalidate it; changed install materials do, and the profile must be published again. Profiles published by an earlier version report "published by an earlier version, republish once".
 - **Cancel this version (取消此版本)** deletes its prepared files; server-source ISOs remain. An existing NICo record does not imply complete PXEye materials.
+- In HTTP install mode the ISO kernel parameter is chosen automatically and the page has no manual switch. If a task automatically fell back to the generic parameter, the OS row shows "Install compatibility mode" with **Clear fallback marker (清除回退标记)**; click it after replacing the ISO or fixing the cause to clear the marker and re-detect. For emergencies, the API `POST /api/operating-systems/iso-param` (`auto`/`force_url`) and `POST /api/operating-systems/redetect` are available; see [HTTP Boot kernel parameters](../http-boot-kernel-parameters.md).
 - Publication checks originate from PXEye. Verify the target host's download path separately.
 
 Related: [Installation profiles](installation-profiles.md) · [Installation tasks](installation-tasks.md) · [Pre-installation checklist](../pre-installation-checklist.md)

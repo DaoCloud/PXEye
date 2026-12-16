@@ -80,6 +80,8 @@ function equipmentPlanningComparison(row) {
   );
   if (devices.length > 1) return { label: "SN 不唯一", tone: "red" };
   if (!devices.length) return { label: "未纳管", tone: "gray" };
+  if (devices[0].status === "registered")
+    return { label: "已登记，待补充网卡", tone: "gray" };
   if (devices[0].kind !== (row.values.kind || "server"))
     return { label: "设备类型不匹配", tone: "red" };
   const current = equipmentPlanningConfiguration(devices[0]);
@@ -222,38 +224,58 @@ function equipmentPlanningEdit(id) {
   if (id && !row) throw Error("设备规划已变化，请刷新。");
   const ports = row ? equipmentPlanningPorts(row) : [];
   state.wizard = { resource: "equipment-planning-edit", row, ports };
+  const field = (key) => {
+    const label = equipmentPlanningFields.find(([name]) => name === key)[1];
+    const password = key.endsWith("_password");
+    const saved = row?.credential_present?.[key.replace("_password", "")];
+    return inputField(
+      "planning-" + key,
+      label,
+      password ? "" : row?.values[key] || "",
+      password
+        ? `maxlength="128" type="password" autocomplete="new-password" placeholder="${saved ? "已保存，留空保留" : "未提供"}"`
+        : 'maxlength="128"',
+    );
+  };
+  const kindField = selectField(
+    "planning-kind",
+    "设备类型",
+    ["server", "switch", "power_shelf"].map((kind) => [
+      kind,
+      equipmentKinds[kind],
+    ]),
+    row?.values.kind || "server",
+  );
+  const controller = (name) =>
+    `<section class="subsection plan-controller" data-planning-group="${name}">
+      <h3>${name.toUpperCase()} 管理</h3>
+      <div class="live-editor-grid">${["ip", "mac", "username", "password"].map((key) => field(name + "_" + key)).join("")}</div>
+    </section>`;
   modal(
     row ? "编辑设备规划" : "新增设备规划",
-    "按序列号关联，按 MAC 指定管理接口",
-    `<div class="live-editor-grid">${selectField(
-      "planning-kind",
-      "设备类型",
-      ["server", "switch", "power_shelf"].map((kind) => [
-        kind,
-        equipmentKinds[kind],
-      ]),
-      row?.values.kind || "server",
-    )}${equipmentPlanningFields
-      .filter(([key]) => key !== "kind")
-      .map(
-        ([key, label]) =>
-          `<div data-planning-group="${key.startsWith("management_") ? "server" : key.startsWith("bmc_") ? "bmc" : key.startsWith("pmc_") ? "pmc" : "common"}">${inputField("planning-" + key, label, key.endsWith("_password") ? "" : row?.values[key] || "", `maxlength="128" ${key.endsWith("_password") ? `type="password" autocomplete="new-password" placeholder="${row?.credential_present?.[key.replace("_password", "")] ? "已保存，留空保留" : "未提供"}"` : ""}`)}</div>`,
-      )
-      .join(
-        "",
-      )}</div><div class="live-note">服务器和交换机填写 BMC，供电框填写 PMC。密码留空保留已有值。管理子网填写 CIDR；填写管理 IP 或子网时须提供管理 MAC。</div>` +
+    "按序列号关联设备，按 MAC 指定管理接口",
+    `<section class="subsection"><h3>设备信息</h3>
+      <div class="live-editor-grid">${kindField}${field("serial")}${field("rack")}</div>
+    </section>
+    <section class="subsection" data-planning-group="server">
+      <h3>主机管理网络</h3>
+      <div class="live-editor-grid">${field("management_mac")}${field("management_ip")}${field("management_subnet")}</div>
+      <p class="live-small">填写管理 IP 或子网时须指定管理 MAC。管理子网使用 CIDR 格式。</p>
+    </section>
+    ${controller("bmc")}${controller("pmc")}` +
       (ports.length
-        ? `<h3>主机网卡地址</h3>${table(
+        ? `<section class="subsection plan-ports"><h3>主机网卡地址</h3>${table(
             ["MAC / PCIe", "IP", "子网 CIDR", "网关", "MTU"],
             ports.map(
               (p, i) =>
-                `<tr><td class="live-code">${esc(p.mac)}<span class="live-small">${esc(p.pci_address || "PCIe 未采集")}</span></td>${["ip", "subnet", "gateway"].map((k) => `<td>${inputField(`planning-port-${i}-${k}`, { ip: "IP", subnet: "子网 CIDR", gateway: "网关" }[k], p[k], 'maxlength="128"')}</td>`).join("")}<td id="planning-port-${i}-mtu">${esc(equipmentPlanningMtu(p.subnet))}</td></tr>`,
+                `<tr><td class="live-code">${esc(p.mac)}<span class="live-small">${esc(p.pci_address || "PCIe 未采集")}</span></td>${["ip", "subnet", "gateway"].map((k) => `<td><input class="input" id="planning-port-${i}-${k}" aria-label="${esc(p.mac)} ${{ ip: "IP", subnet: "子网 CIDR", gateway: "网关" }[k]}" value="${esc(p[k])}" maxlength="128"></td>`).join("")}<td id="planning-port-${i}-mtu">${esc(equipmentPlanningMtu(p.subnet))}</td></tr>`,
             ),
-          )}<div class="live-note">留空网口不修改已有配置。MTU 读取网络管理中的子网配置。网口地址保存到系统配置，下次安装生效；主启动接口保持不变。设备级字段仍通过“一键匹配”应用。</div>`
+          )}<p class="live-small">留空网口不修改已有配置。MTU 读取网络管理中的子网配置。网口地址保存到系统配置，下次安装生效；主启动接口保持不变。设备级字段仍通过“一键匹配”应用。</p></section>`
         : "") +
       eqError(),
     button("取消", "close") + button("保存规划", "planning-save", true),
   );
+  $("#planning-kind").closest(".modal").classList.add("plan-editor");
   $("#planning-kind").disabled = !!row;
   equipmentPlanningTypeFields();
   equipmentPlanningSyncManagement();

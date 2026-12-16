@@ -9,6 +9,7 @@ import uuid
 
 import yaml
 
+from pxeye.clients.redfish import valid_path
 from pxeye.services.resources import Resources
 from pxeye.common import atomic_json, digest, value_id
 from pxeye.installation.storage_policy import scout_disks, select_disk, selection_label
@@ -510,7 +511,11 @@ class Onboarding:
         systems = []
         for member in members[:16]:
             path = member.get("@odata.id", "")
-            if not re.fullmatch(r"/redfish/v1/Systems/[A-Za-z0-9_.-]+", path):
+            if not (
+                valid_path(path)
+                and path.startswith("/redfish/v1/Systems/")
+                and path.count("/") == 4
+            ):
                 raise ValueError("BMC 返回了无效系统路径。")
             candidate = device | {"redfish_system": path}
             system = self.adapter.redfish(candidate)

@@ -26,6 +26,7 @@ function batchStart(serial) {
     resource: "batch",
     step: 1,
     mode: "auto",
+    allow_reinstall: false,
     selected: serial ? [serial] : [],
     entries: [],
     profile_id: null,
@@ -317,6 +318,35 @@ function finalDiskCell(device, check) {
   return `${esc(selection.model || "型号未回报")}<span class="live-small live-code">${esc(selection.serial)}</span><span class="live-small">${esc(size)} · ${esc(selection.source || "已解析")}${esc(refreshed)}</span>`;
 }
 
+const reinstallBadge = { existing: "amber", none: "green", unknown: "red" };
+function reinstallOption(w) {
+  if (!httpModeSite()) return "";
+  return `<div class="live-form"><label class="live-check"><input type="checkbox" id="batch-allow-reinstall" ${w.allow_reinstall ? "checked" : ""} ${w.checking ? "disabled" : ""}>允许覆盖已有系统（重装）</label>${
+    w.allow_reinstall
+      ? '<div class="live-note live-warning"><strong>将擦除规划系统盘上的现有数据。</strong>已有系统、或无法读取 BMC 启动项的设备也会继续安装；提交前需逐台输入序列号确认。</div>'
+      : '<div class="live-small">默认不勾选：发现已有磁盘系统，或无法读取 BMC 启动项时，预检不通过。</div>'
+  }</div>`;
+}
+function reinstallJudgement(w) {
+  if (!httpModeSite() || !w.check) return "";
+  return table(
+    ["设备", "重装判定", "说明"],
+    w.check.checks.map((c) => {
+      const r = c.reinstall;
+      return `<tr><td>${esc(c.device)}</td><td>${r ? badge(r.label, reinstallBadge[r.state] || "gray") : "—"}</td><td>${esc(r ? (r.will_overwrite ? "将覆盖规划系统盘上的现有数据" : r.state === "none" ? "未发现磁盘系统启动项" : r.detail || "未允许重装时预检不通过") : "未能判定")}</td></tr>`;
+    }),
+  );
+}
+function reinstallConfirmFields(w) {
+  if (!w.check?.checks?.some((c) => c.allow_reinstall)) return "";
+  return `<div class="live-note live-warning"><strong>逐台确认覆盖：</strong>在对应输入框中输入设备序列号，确认擦除其系统盘上的现有数据。${w.check.checks
+    .filter((c) => c.allow_reinstall)
+    .map(
+      (c) =>
+        `<label>${esc(c.device)}（系统盘 ${esc(c.disk_serial || "")}）<input class="batch-confirm-reinstall" data-serial="${esc(c.device)}" autocomplete="off" placeholder="输入 ${esc(c.device)}"></label>`,
+    )
+    .join("")}</div>`;
+}
 function batchWizard() {
   const w = state.wizard;
   let body = `<div class="live-step">${["选择设备", "核对配置"].map((s, i) => `<${w.step === i + 1 ? "strong" : "span"}>${i + 1}. ${s}</${w.step === i + 1 ? "strong" : "span"}>`).join(" → ")}</div>`,
@@ -362,7 +392,9 @@ function batchWizard() {
     );
   }
   if (w.step === 2) {
+    body += reinstallOption(w);
     body += installationCheckPresentation(w.check);
+    body += reinstallJudgement(w);
     if (w.check) {
       const failures = w.check.checks.flatMap((device) =>
         device.checks
@@ -383,7 +415,7 @@ function batchWizard() {
     if (w.checkError)
       body += `<div class="live-error">${esc(w.checkError)}</div>`;
     if (w.check?.passed)
-      body += `<div class="live-note live-warning">将安装 ${w.entries.length} 台设备，应用规划地址、覆盖所选系统盘并重启验证。站点同时最多安装 ${w.check.max_concurrency} 台，超出的设备排队，有空位时自动开始；失败设备暂停，其余设备继续。</div><div class="live-form"><label class="live-check"><input type="checkbox" id="batch-confirm-disk">确认所选设备、管理地址及系统盘。</label><label class="live-check"><input type="checkbox" id="batch-confirm-reboot">允许安装及重启验证。</label>${w.check.checks.some((c) => c.impact?.cleanup_scope === "all_disks") ? '<label class="live-check live-warning"><input type="checkbox" id="batch-confirm-cleanup">允许需接入设备清理全部磁盘（含非系统盘，清单待核对），并执行站点凭据和固件配置。</label>' : ""}</div>`;
+      body += `<div class="live-note live-warning">将安装 ${w.entries.length} 台设备，应用规划地址、覆盖所选系统盘并重启验证。站点同时最多安装 ${w.check.max_concurrency} 台，超出的设备排队，有空位时自动开始；失败设备暂停，其余设备继续。</div><div class="live-form"><label class="live-check"><input type="checkbox" id="batch-confirm-disk">确认所选设备、管理地址及系统盘。</label><label class="live-check"><input type="checkbox" id="batch-confirm-reboot">允许安装及重启验证。</label>${reinstallConfirmFields(w)}${w.check.checks.some((c) => c.impact?.cleanup_scope === "all_disks") ? '<label class="live-check live-warning"><input type="checkbox" id="batch-confirm-cleanup">允许需接入设备清理全部磁盘（含非系统盘，清单待核对），并执行站点凭据和固件配置。</label>' : ""}</div>`;
     foot =
       `<div class="batch-review-actions">${button("重新选择设备", "batch-back")}${button(
         w.check ? "更新状态" : "重试检查",
@@ -474,6 +506,7 @@ async function batchCheck() {
       mode: w.mode,
       profile_id: w.profile_id,
       devices: w.entries,
+      ...(httpModeSite() ? { allow_reinstall: !!w.allow_reinstall } : {}),
     });
     if (state.wizard === w && w.checkRun === run && w.step === 2)
       w.check = result;
@@ -493,7 +526,10 @@ function updateBatchSubmit() {
     w.check?.passed &&
     $("#batch-confirm-disk")?.checked &&
     $("#batch-confirm-reboot")?.checked &&
-    (!$("#batch-confirm-cleanup") || $("#batch-confirm-cleanup").checked)
+    (!$("#batch-confirm-cleanup") || $("#batch-confirm-cleanup").checked) &&
+    [...document.querySelectorAll(".batch-confirm-reinstall")].every(
+      (input) => input.value.trim() === input.dataset.serial,
+    )
   );
 }
 async function batchSubmit() {
@@ -515,6 +551,13 @@ async function batchSubmit() {
       cleanup_scope: $("#batch-confirm-cleanup")?.checked
         ? "all_disks"
         : "none",
+      ...(w.check.checks.some((c) => c.allow_reinstall)
+        ? {
+            confirm_reinstall: w.check.checks
+              .filter((c) => c.allow_reinstall)
+              .map((c) => c.device),
+          }
+        : {}),
     });
     state.page = "tasks";
     location.hash = "tasks";
@@ -675,6 +718,16 @@ async function admissionSubmit() {
 }
 observeUI("input", "onboarding.js", updateBatchSubmit, false);
 observeUI("change", "onboarding.js", updateBatchSubmit, false);
+observeUI(
+  "change",
+  "onboarding.js",
+  (event) => {
+    if (event.target?.id !== "batch-allow-reinstall" || state.wizard?.resource !== "batch") return;
+    state.wizard.allow_reinstall = event.target.checked;
+    batchCheck().catch((error) => toast(error.message));
+  },
+  false,
+);
 observeUI(
   "click",
   "onboarding.js",

@@ -9,6 +9,7 @@ import re
 import time
 import uuid
 from pxeye.common import atomic_json, atomic_text, digest, value_id
+from pxeye.installation import local_inventory
 from pxeye.domain.machines import (
     CSV_FIELDS,
     SEGMENT_TYPE,
@@ -67,12 +68,16 @@ class Resources:
             )
         ]
         if persist:
-            atomic_json(self.directory / "expected-machines.json", {"expected_machines": rows})
+            from pxeye.services.device_plans import redact_secrets
+
+            # NICo returns the BMC password; the on-disk caches never keep it.
+            exported = [redact_secrets(r) for r in rows]
+            atomic_json(self.directory / "expected-machines.json", {"expected_machines": exported})
             target = self.directory / "machines.csv"
             stream = io.StringIO()
             writer = csv.DictWriter(stream, fieldnames=CSV_FIELDS)
             writer.writeheader()
-            for row in rows:
+            for row in exported:
                 writer.writerow(
                     {
                         k: json.dumps(row[k], ensure_ascii=False)
@@ -86,8 +91,12 @@ class Resources:
 
     def refresh_inventory(self):
         """Explicitly reconcile native declarations into local planning and exports."""
+        from pxeye.services import install_mode
         from pxeye.services.device_plans import DevicePlans
 
+        if install_mode.snapshot(self.adapter)["mode"] == "http":
+            # HTTP mode never imports NICo expected machines into the local plans.
+            return {"status": "skipped", "count": 0, "observed_at": time.time()}
         rows = self.inventory(persist=True)
         DevicePlans(self.adapter, self).seed(rows)
         from pxeye.services.equipment_planning import EquipmentPlanning
@@ -330,6 +339,8 @@ class Resources:
         }
 
     def apply_import(self, token, owner):
+        # HTTP mode never writes NICo expected machines (S4: local inventory only).
+        local_inventory.require_native(self.adapter, "导入设备声明")
         if not isinstance(token, str) or not re.fullmatch("[a-f0-9]{32}", token):
             raise ValueError("导入预览无效。")
         path = self.directory / "imports" / (token + ".json")

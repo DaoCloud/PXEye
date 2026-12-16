@@ -5,6 +5,7 @@ import csv
 import io
 import ipaddress
 import json
+import logging
 import time
 import uuid
 from contextlib import contextmanager
@@ -12,9 +13,12 @@ from contextvars import ContextVar
 from functools import wraps
 
 from pxeye.common import atomic_json, atomic_text, digest
+from pxeye.services import install_mode
 from pxeye.domain.machines import machine_rpc, public_machine, validate_machine, confirms_fields
 from pxeye.persistence.store import get_store
+from pxeye.services.plan_credentials import PlanCredentials, blanked, secret_fields
 
+LOG = logging.getLogger("pxeye.device_plans")
 EXECUTING = ContextVar("device_plan_execution", default={})
 BMC_CHOICES = ContextVar("device_plan_bmc_choices", default={})
 
@@ -51,9 +55,50 @@ def frozen_plan(action):
     return wrapped
 
 
+def redact_secrets(value):
+    """Deep copy with every ``*password*`` value emptied (``""``, never a placeholder: an
+    exported file that is re-imported must not turn a marker into a real password)."""
+    if isinstance(value, dict):
+        return {
+            k: ""
+            if isinstance(k, str) and "password" in k.lower() and not isinstance(v, (dict, list))
+            else redact_secrets(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_secrets(v) for v in value]
+    return copy.deepcopy(value)
+
+
+def redacted_record(record):
+    """Plan record without credentials.  ``bmc_username`` is kept: without the password it is not
+    a usable secret, and the field is required for the CSV/JSON round trip and for review."""
+    return dict(record, machine=redact_secrets(record.get("machine", {})))
+
+
+def http_mode(adapter):
+    """HTTP boot mode keeps planning local: no NICo network/expected-machine reads."""
+    return install_mode.snapshot(adapter)["mode"] == "http"
+
+
+def plan_records(adapter, db):
+    """``{serial: record}`` of the current plans.  In NICo mode the BMC credentials are hydrated
+    from the 0600 plan-credential files, so digests/revisions equal those of ``DevicePlans.get``;
+    HTTP mode never hydrates."""
+    credentials = None if http_mode(adapter) else PlanCredentials(adapter)
+    result = {}
+    for row in db.execute("SELECT serial,data FROM device_plans"):
+        record = json.loads(row["data"])
+        result[row["serial"]] = (
+            credentials.hydrate(row["serial"], record) if credentials else record
+        )
+    return result
+
+
 class DevicePlans:
     def __init__(self, adapter, resources):
         self.adapter, self.resources = adapter, resources
+        self.credentials = PlanCredentials(adapter)
         self.store = resources.store or get_store(adapter.data / "console.sqlite3")
         self.directory = adapter.data / "config"
 
@@ -71,7 +116,12 @@ class DevicePlans:
                 row = db.execute(
                     "SELECT data FROM device_plans WHERE serial=?", (serial,)
                 ).fetchone()
-        return json.loads(row["data"]) if row else {}
+        if not row:
+            return {}
+        record = json.loads(row["data"])
+        if http_mode(self.adapter):
+            return record  # HTTP mode never reads the plan credential store
+        return self.credentials.hydrate(serial, record, revision)
 
     def cached_inventory(self):
         path = self.directory / "expected-machines.json"
@@ -111,12 +161,29 @@ class DevicePlans:
                     self.put(db, serial, record)
 
     def put(self, db, serial, record):
-        data = json.dumps(record, ensure_ascii=False)
+        """Persist one plan and its immutable version.
+
+        HTTP mode stores no credential at all.  NICo mode moves every password into the 0600
+        plan-credential file *first* (a failure aborts the save, so no plaintext is ever written
+        to SQLite as a fallback), then stores the blanked record.  The version key stays
+        ``digest`` of the full record, so revisions are identical to the pre-migration ones."""
+        if http_mode(self.adapter):
+            record = redacted_record(record)
+            record["machine"]["bmc_username"] = ""
+            stored, key = record, digest(record)
+        else:
+            record = self.credentials.hydrate(serial, record)
+            key, fields = digest(record), secret_fields(record.get("machine"))
+            if fields:
+                try:
+                    self.credentials.write(serial, current=fields, versions={key: fields})
+                except (OSError, ValueError) as error:
+                    LOG.error("cannot store BMC credential for plan %s: %s", serial, type(error).__name__)
+                    raise RuntimeError("BMC 凭据文件无法写入，规划未保存；请检查数据目录权限和磁盘空间。") from None
+            stored = blanked(record)
+        data = json.dumps(stored, ensure_ascii=False)
         db.execute("INSERT OR REPLACE INTO device_plans VALUES (?,?)", (serial, data))
-        db.execute(
-            "INSERT OR IGNORE INTO device_plan_versions VALUES (?,?,?)",
-            (digest(record), serial, data),
-        )
+        db.execute("INSERT OR IGNORE INTO device_plan_versions VALUES (?,?,?)", (key, serial, data))
 
     def inventory(self):
         with self.store.db() as db:
@@ -124,8 +191,74 @@ class DevicePlans:
                 r["serial"] for r in db.execute("SELECT serial FROM device_plans ORDER BY serial")
             ]
         if not serials:
-            return self.resources.inventory()
+            # HTTP mode: the local plans are the only source; never fall back to NICo.
+            return [] if http_mode(self.adapter) else self.resources.inventory()
         return [copy.deepcopy(self.get(s)["machine"]) for s in serials]
+
+    def create_local_draft(self, local, nics):
+        """Seed an editable draft plan for a locally registered server.
+
+        Never replaces an existing plan.  The draft carries identity facts only (serial, BMC
+        address/MAC, host port MACs); hostname, profile, system disk, boot MAC and static network
+        stay empty for the operator.  The BMC credential is not copied: it lives in the 0600 file.
+        Returns ``"created"`` or ``"kept"``.
+        """
+        serial = local["serial"]
+        bmc_mac = local["bmc_mac"].lower()
+        interfaces = [
+            {
+                "mac_address": bmc_mac,
+                "role": "host_bmc",
+                "ip_allocation": "fixed",
+                "fixed_ip": local["bmc_ip"],
+                "network_segment_type": 2,
+            }
+        ] + [
+            {"mac_address": n["mac_address"].lower(), "role": "host", "primary": False}
+            for n in nics
+            if n["mac_address"].lower() != bmc_mac
+        ]
+        machine = validate_machine(
+            {
+                "id": str(uuid.uuid4()),
+                "chassis_serial_number": serial,
+                "bmc_mac_address": bmc_mac,
+                "bmc_username": "",
+                "bmc_password": "",
+                "bmc_ip_address": local["bmc_ip"],
+                "bmc_ip_allocation": "Fixed",
+                "default_pause_ingestion_and_poweron": True,
+                "dpu_policy": "unspecified",
+                "dpf_enabled": False,
+                "interfaces": interfaces,
+            },
+            draft=True,
+        )
+        observed_at = time.time()
+        record = {
+            "machine": machine,
+            "intent": {},
+            "source": "local",
+            "saved_at": 0,
+            "inventory_sources": {
+                n["mac_address"].lower(): {
+                    "source": "bmc",
+                    "name": n.get("name", ""),
+                    "observed_at": observed_at,
+                }
+                for n in nics
+            },
+        }
+        with self.store.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM device_plans WHERE serial=?", (serial,)).fetchone():
+                return "kept"
+            records = plan_records(self.adapter, db)
+            records[serial] = record
+            self.validate_conflicts(records)
+            self.put(db, serial, record)
+        self.export()
+        return "created"
 
     def public(self, serial):
         record = self.get(serial)
@@ -133,7 +266,12 @@ class DevicePlans:
             return {"plan_revision": "", "planning_missing": [], "plan_saved": False}
         machine, intent = record["machine"], record["intent"]
         missing = []
-        if not machine.get("bmc_username") or not machine.get("bmc_password"):
+        # A locally registered device keeps its BMC credential in a 0600 file, not in the plan.
+        if (
+            record["source"] != "local"
+            and not http_mode(self.adapter)
+            and (not machine.get("bmc_username") or not machine.get("bmc_password"))
+        ):
             missing.append("BMC 账号")
         if not any(
             n.get("primary") and n.get("role", "host") == "host"
@@ -196,7 +334,12 @@ class DevicePlans:
             raise ValueError("BMC MAC 不能通过规划修改。")
         if old and body["id"] != before["id"] or not old and body["id"]:
             raise ValueError("规划设备ID不匹配。")
-        if not changes.get("bmc_password"):
+        local = bool(old) and old.get("source") == "local"
+        if local or http_mode(self.adapter):
+            # A locally registered device keeps its credential in a 0600 file; in HTTP mode no
+            # plan (whatever its source) accepts or stores a BMC credential.
+            changes["bmc_username"] = changes["bmc_password"] = ""
+        elif not changes.get("bmc_password"):
             changes["bmc_password"] = before.get("bmc_password", "")
         machine = validate_machine(before | changes, draft=True)
         machine["id"] = before.get("id") or str(uuid.uuid4())
@@ -233,6 +376,11 @@ class DevicePlans:
         intent = DeviceConfig(self.adapter, self.resources).prepare_draft(
             body["intent"], (old or {}).get("intent", {})
         )
+        if http_mode(self.adapter):
+            # No NICo segments: validate the static addressing and boot port on the device itself.
+            DeviceConfig(self.adapter, self.resources).validate_local_networks(
+                intent.get("network_bindings", {}), machine
+            )
         nics = {n.get("mac_address", "").lower() for n in machine.get("interfaces", [])}
         for mac, network in intent.get("network_bindings", {}).items():
             if mac.lower() not in nics or not isinstance(network, str):
@@ -247,7 +395,7 @@ class DevicePlans:
         record = {
             "machine": machine,
             "intent": intent,
-            "source": "ui",
+            "source": "local" if local else "ui",
             "saved_at": time.time(),
             "inventory_sources": sources,
         }
@@ -263,8 +411,8 @@ class DevicePlans:
             mac.lower(): network
             for mac, network in (record["intent"].get("network_bindings") or {}).items()
         }
-        if not bindings:
-            return
+        if not bindings or http_mode(self.adapter):
+            return  # HTTP mode: no NICo subnets; mask and gateway are the operator's local values
         try:
             networks = {n["id"]: n for n in self.resources.networks()}
         except Exception:
@@ -301,7 +449,7 @@ class DevicePlans:
     ):
         """Persist task form edits before checking; no native side effects."""
         record = self.get(serial, current=True)
-        if not record:
+        if not record and not http_mode(self.adapter):
             self.seed(self.resources.inventory())
             record = self.get(serial, current=True)
         if not record:
@@ -331,9 +479,14 @@ class DevicePlans:
             self.save(body)
 
     def validate_conflicts(self, records, *, snapshot=None):
-        from pxeye.services.equipment import Equipment
+        if not http_mode(self.adapter):
+            # The NICo snapshot also checks switches/power shelves and native interfaces; in HTTP
+            # mode there is no NICo declaration to conflict with, only the local checks below.
+            from pxeye.services.equipment import Equipment
 
-        Equipment(self.adapter, self.resources).validate_server_plans(records, snapshot=snapshot)
+            Equipment(self.adapter, self.resources).validate_server_plans(
+                records, snapshot=snapshot
+            )
         macs, addresses, hostnames = {}, {}, {}
         for serial, record in records.items():
             hostname = record.get("intent", {}).get("hostname")
@@ -380,9 +533,11 @@ class DevicePlans:
     def save(self, body):
         with self.store.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            records = {
-                r["serial"]: json.loads(r["data"]) for r in db.execute("SELECT * FROM device_plans")
-            }
+            records = plan_records(self.adapter, db)
+            if "registration_revision" in body:
+                from pxeye.services.registration import start_plan
+
+                body = start_plan(db, self.adapter, body, http_mode(self.adapter))
             serial, record = self.prepare(body, records)
             self.follow_bound_subnets(record)
             records[serial] = record
@@ -401,6 +556,9 @@ class DevicePlans:
 
     def bulk_references(self, profile_id, network_id):
         from pxeye.services.profiles import InstallProfiles
+
+        if network_id and http_mode(self.adapter):
+            raise ValueError("HTTP 引导装机模式没有 NICo 子网，请逐机规划管理地址。")
 
         profile = InstallProfiles(self.adapter).get(profile_id) if profile_id else None
         network = (
@@ -429,9 +587,7 @@ class DevicePlans:
             raise ValueError("请选择要应用的方案或管理网络。")
         refs, network = self.bulk_references(body["profile_id"], body["network_id"])
         with self.store.db() as db:
-            records = {
-                r["serial"]: json.loads(r["data"]) for r in db.execute("SELECT * FROM device_plans")
-            }
+            records = plan_records(self.adapter, db)
         updates, revisions, rows = {}, {}, []
         for serial in serials:
             old = records.get(serial)
@@ -551,9 +707,7 @@ class DevicePlans:
             raise ValueError("方案或子网已变化，请重新预览。")
         with self.store.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            records = {
-                r["serial"]: json.loads(r["data"]) for r in db.execute("SELECT * FROM device_plans")
-            }
+            records = plan_records(self.adapter, db)
             if any(digest(records.get(s)) != rev for s, rev in preview["revisions"].items()):
                 raise ValueError("设备规划已变化，请重新预览；整批未保存。")
             records.update(preview["updates"])
@@ -561,8 +715,137 @@ class DevicePlans:
             for serial, record in preview["updates"].items():
                 self.put(db, serial, record)
         preview["status"] = "saved"
+        preview["updates"] = {s: redacted_record(r) for s, r in preview["updates"].items()}
         atomic_json(path, preview)
         return {"status": "saved", "count": len(preview["updates"]), "exported": self.export()}
+
+    # -- one-time, idempotent move of legacy plaintext passwords ----------------------------
+    def migrate_credentials(self):
+        """Move plaintext BMC passwords out of plans/versions and scrub derived files.
+
+        Per serial, in ONE ``BEGIN IMMEDIATE`` transaction: collect the passwords of the current
+        row and of every version row, write+verify the 0600 credential file, and only then blank
+        the rows.  If the file cannot be written the transaction is rolled back untouched: the
+        legacy row stays the single copy (nothing is lost, nothing is copied elsewhere) and the
+        next start / next export retries.  Safe to run repeatedly and on every start.  Returns a
+        report without secret values."""
+        report = {"moved": 0, "failed": [], "files": 0, "file_errors": []}
+        try:
+            with self.store.db() as db:
+                legacy = sorted(
+                    {
+                        r["serial"]
+                        for table in ("device_plans", "device_plan_versions")
+                        for r in db.execute(
+                            "SELECT serial,data FROM " + table + " WHERE data LIKE '%password%'"
+                        )
+                        if secret_fields(json.loads(r["data"]).get("machine"))
+                    }
+                )
+        except (OSError, ValueError) as error:
+            report["failed"].append("*:" + type(error).__name__)
+            legacy = []
+        for serial in legacy:
+            try:
+                with self.store.db() as db:
+                    db.execute("PRAGMA secure_delete=ON")
+                    db.execute("BEGIN IMMEDIATE")
+                    current = db.execute(
+                        "SELECT data FROM device_plans WHERE serial=?", (serial,)
+                    ).fetchone()
+                    versions = db.execute(
+                        "SELECT revision,data FROM device_plan_versions WHERE serial=?", (serial,)
+                    ).fetchall()
+                    current_fields = (
+                        secret_fields(json.loads(current["data"]).get("machine")) if current else {}
+                    )
+                    version_fields = {
+                        r["revision"]: secret_fields(json.loads(r["data"]).get("machine"))
+                        for r in versions
+                    }
+                    version_fields = {k: v for k, v in version_fields.items() if v}
+                    if current_fields or version_fields:
+                        # A failure here raises before any row is touched: the transaction rolls back.
+                        self.credentials.write(
+                            serial, current=current_fields or None, versions=version_fields
+                        )
+                    if current and current_fields:
+                        db.execute(
+                            "UPDATE device_plans SET data=? WHERE serial=?",
+                            (json.dumps(blanked(json.loads(current["data"])), ensure_ascii=False), serial),
+                        )
+                    for r in versions:
+                        if r["revision"] in version_fields:
+                            db.execute(
+                                "UPDATE device_plan_versions SET data=? WHERE revision=?",
+                                (json.dumps(blanked(json.loads(r["data"])), ensure_ascii=False), r["revision"]),
+                            )
+                report["moved"] += 1
+            except Exception as error:  # noqa: BLE001 - never block startup; plaintext stays as it was
+                LOG.error("plan %s: BMC credential migration failed (%s); will retry", serial, type(error).__name__)
+                report["failed"].append(serial)
+        if report["moved"]:
+            try:
+                with self.store.db() as db:
+                    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except OSError:
+                pass
+        self.scrub_files(report)
+        if not self.export():
+            report["file_errors"].append("device-plans export")
+        return report
+
+    def scrub_files(self, report=None):
+        """Overwrite credential-bearing JSON/CSV leftovers with redacted content (idempotent)."""
+        report = {"files": 0, "file_errors": []} if report is None else report
+        now = time.time()
+        directory = self.directory
+        targets = []
+        for name in ("plan-imports", "bulk-plans"):
+            targets += sorted((directory / name).glob("*.json"))
+        targets += [directory / "expected-machines.json", directory / "device-plans.json"]
+        for path in targets:
+            try:
+                if not path.is_file():
+                    continue
+                text = path.read_text()
+                if "password" not in text:
+                    continue
+                value = json.loads(text)
+                if (
+                    isinstance(value, dict)
+                    and value.get("status") == "preview"
+                    and value.get("expires", 0) > now
+                    and not http_mode(self.adapter)
+                ):
+                    continue  # unexpired NICo-mode preview still needs its body; <= 15 minutes
+                clean = redact_secrets(value)
+                if clean != value:
+                    atomic_json(path, clean)
+                    report["files"] += 1
+            except (OSError, ValueError):
+                report["file_errors"].append(path.name)
+        for name in ("machines.csv", "machines.planned.csv"):
+            path = directory / name
+            try:
+                if not path.is_file():
+                    continue
+                rows = list(csv.reader(io.StringIO(path.read_text())))
+                if not rows or "bmc_password" not in rows[0]:
+                    continue
+                column = rows[0].index("bmc_password")
+                if not any(len(r) > column and r[column] for r in rows[1:]):
+                    continue
+                for r in rows[1:]:
+                    if len(r) > column:
+                        r[column] = ""
+                stream = io.StringIO()
+                csv.writer(stream, lineterminator="\r\n").writerows(rows)
+                atomic_text(path, stream.getvalue())
+                report["files"] += 1
+            except (OSError, ValueError):
+                report["file_errors"].append(path.name)
+        return report
 
     def export(self):
         try:
@@ -571,7 +854,12 @@ class DevicePlans:
                     json.loads(r["data"])
                     for r in db.execute("SELECT data FROM device_plans ORDER BY serial")
                 ]
-            atomic_json(self.directory / "device-plans.json", {"plans": records})
+            # Exports are for review/hand-off, not a credential store: passwords are emptied.
+            records = [redacted_record(r) for r in records]
+            atomic_json(
+                self.directory / "device-plans.json",
+                {"plans": records, "redacted_fields": ["bmc_password"]},
+            )
             from pxeye.domain.machines import CSV_FIELDS
 
             stream = io.StringIO()
@@ -600,9 +888,7 @@ class DevicePlans:
             raise ValueError("CSV 最大 1 MiB。")
         incoming = convert(io.StringIO(text.lstrip("\ufeff")))["expected_machines"]
         with self.store.db() as db:
-            records = {
-                r["serial"]: json.loads(r["data"]) for r in db.execute("SELECT * FROM device_plans")
-            }
+            records = plan_records(self.adapter, db)
         bodies, rows = [], []
         for machine in incoming:
             serial = machine["chassis_serial_number"]
@@ -627,7 +913,15 @@ class DevicePlans:
         key = uuid.uuid4().hex
         atomic_json(
             self.directory / "plan-imports" / (key + ".json"),
-            {"owner": owner, "expires": time.time() + 900, "bodies": bodies, "status": "preview"},
+            {
+                "owner": owner,
+                "expires": time.time() + 900,
+                # HTTP mode never keeps a credential, not even in the pending preview file.
+                "bodies": [dict(b, machine=redact_secrets(b["machine"])) for b in bodies]
+                if http_mode(self.adapter)
+                else bodies,
+                "status": "preview",
+            },
         )
         return {
             "preview_id": key,
@@ -652,19 +946,27 @@ class DevicePlans:
             raise ValueError("导入预览已失效，请重新预览。")
         with self.store.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            records = {
-                r["serial"]: json.loads(r["data"]) for r in db.execute("SELECT * FROM device_plans")
-            }
+            records = plan_records(self.adapter, db)
             prepared = [self.prepare(body, records) for body in preview["bodies"]]
+            was_local = {s for s, r in records.items() if r.get("source") == "local"}
             records.update(prepared)
             self.validate_conflicts(records)
+            from pxeye.installation import local_inventory
+
             for serial, record in prepared:
-                record["source"] = "csv"
+                # HTTP mode: a device in the local inventory stays "local" (credential-free).
+                record["source"] = (
+                    "local"
+                    if http_mode(self.adapter)
+                    and (serial in was_local or local_inventory.get(self.adapter, serial))
+                    else "csv"
+                )
                 for value in record.get("inventory_sources", {}).values():
                     if value.get("source") == "manual":
                         value["source"] = "csv"
                 self.put(db, serial, record)
         preview["status"] = "saved"
+        preview["bodies"] = [dict(b, machine=redact_secrets(b["machine"])) for b in preview["bodies"]]
         atomic_json(path, preview)
         return {"status": "saved", "count": len(prepared), "exported": self.export()}
 
@@ -679,6 +981,8 @@ class DevicePlans:
 
     def synchronize(self, serial, scope="hardware"):
         """Called after execution confirmation. Preserve fields outside the requested scope."""
+        if install_mode.snapshot(self.adapter)["mode"] == "http":
+            return  # local plan is the source of truth; no NICo expected-machine write
         record = self.get(serial)
         if not record:
             return

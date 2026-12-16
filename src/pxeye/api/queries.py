@@ -50,6 +50,9 @@ class QueryRoutes:
                 return self.respond(200, self.app.site_status_summary())
             if path == "/api/site/boot-network":
                 return self.respond(200, self.app.site_boot_network.view())
+            if path == "/api/local-inventory":
+                # HTTP-mode device registration does not need NICo Core; it refuses in NICo mode.
+                return self.respond(200, self.app.local_registry.view())
             if not self.app.readiness()["business_available"]:
                 return self.respond(
                     503, {"error": self.app.readiness()["reason"], "code": "NICO_NOT_CONNECTED"}
@@ -67,8 +70,15 @@ class QueryRoutes:
                 return self.respond(
                     200, EquipmentPlanning(self.app.adapter, self.app.resources).list()
                 )
-            if path == "/api/equipment-planning/template":
-                data = (self.app.static / "device-planning-template.xlsx").read_bytes()
+            if path in ("/api/equipment-planning/template", "/api/equipment/registration-template"):
+                if path.endswith("registration-template"):
+                    from pxeye.services.registration import template
+
+                    data = template()
+                    filename = "device-registration.xlsx"
+                else:
+                    filename = "device-planning-template.xlsx"
+                    data = (self.app.static / filename).read_bytes()
                 self.send_response(200)
                 self.send_header(
                     "Content-Type",
@@ -76,7 +86,7 @@ class QueryRoutes:
                 )
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header(
-                    "Content-Disposition", "attachment; filename=device-planning-template.xlsx"
+                    "Content-Disposition", "attachment; filename=" + filename
                 )
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()

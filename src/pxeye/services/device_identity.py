@@ -3,7 +3,10 @@
 import re
 import time
 
+from pxeye.clients.errors import RedfishRequestError
 from pxeye.clients.redfish import REDFISH_DEADLINE
+
+MAX_CHASSIS_MEMBERS = 32
 
 
 def field(report, name):
@@ -36,9 +39,11 @@ def identity(kind, report, source):
     serial = serial_number(report)
     if kind == "server" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", serial):
         raise ValueError("BMC 返回的主机 SN 无效。")
+    system_path = report.get("@odata.id") if source == "system" else None
     return {
         "kind": kind,
         "serial": serial,
+        "system_path": system_path if isinstance(system_path, str) else None,
         "model": text(report, "Model"),
         "manufacturer": text(report, "Manufacturer"),
         "nics": [],
@@ -91,6 +96,17 @@ def classify_device(chassis, systems):
             if len(cards) == 1:
                 system = dict(system, SerialNumber=text(cards[0], "SerialNumber"))
         return identity("dpu", system, "system")
+    # ASUS GB300 exposes the NVIDIA HGX baseboard as a second Physical System.
+    # Prefer the actual ASUS host System_0, without weakening uniqueness checks
+    # for other platforms.
+    asus_hosts = [
+        s
+        for s in physical
+        if text(s, "Id").casefold() == "system_0"
+        and text(s, "Manufacturer").casefold().startswith("asustek computer inc")
+    ]
+    if len(asus_hosts) == 1:
+        return identity("server", asus_hosts[0], "system")
     if len(physical) == 1:
         return identity("server", physical[0], "system")
     if physical:
@@ -101,17 +117,52 @@ def classify_device(chassis, systems):
     raise ValueError("未返回可唯一识别的设备类型和硬件 SN；请核对机型和 BMC / PMC。")
 
 
-def members(read, path, limit, label):
+def members(read, path, limit, label, *, skip_not_found=False):
     collection = read(path)
     links = collection.get("Members", [])
     if not isinstance(links, list) or len(links) > limit:
         raise ValueError(label + "数量超出支持范围。")
-    return [read(member["@odata.id"]) for member in links]
+    result = []
+    for member in links:
+        try:
+            report = read(member["@odata.id"])
+            if isinstance(report, dict) and not report.get("@odata.id"):
+                report = dict(report, **{"@odata.id": member["@odata.id"]})
+            result.append(report)
+        except RedfishRequestError as error:
+            if not (skip_not_found and error.status == 404):
+                raise
+            continue
+    return result
+
+
+def read_registration_identity(adapter, address, credential):
+    """Read only Chassis and, when needed, Systems within one shared deadline."""
+
+    def read(path):
+        return adapter.redfish_read(address, path, credential)
+
+    token = REDFISH_DEADLINE.set(time.monotonic() + 15)
+    try:
+        try:
+            chassis = members(
+                read, "/redfish/v1/Chassis", MAX_CHASSIS_MEMBERS, "Chassis", skip_not_found=True
+            )
+        except RedfishRequestError as error:
+            if error.status != 404:
+                raise
+            chassis = []
+        result = classify_chassis(chassis)
+        if result["kind"] != "unknown":
+            return result
+        return classify_device(chassis, members(read, "/redfish/v1/Systems", 16, "System"))
+    finally:
+        REDFISH_DEADLINE.reset(token)
 
 
 def chassis_identity(adapter, address, credential):
     read = lambda path: adapter.redfish_read(address, path, credential)
-    return classify_chassis(members(read, "/redfish/v1/Chassis", 16, "Chassis"))
+    return classify_chassis(members(read, "/redfish/v1/Chassis", MAX_CHASSIS_MEMBERS, "Chassis"))
 
 
 def verify_manager_mac(adapter, address, hardware, credential):
@@ -187,7 +238,13 @@ def read_device_identity(adapter, address, hardware, credential, *, processors=F
             cache[path] = adapter.redfish_read(address, path, credential)
         return cache[path]
 
-    chassis = members(read, "/redfish/v1/Chassis", 16, "Chassis")
+    chassis = members(
+        read,
+        "/redfish/v1/Chassis",
+        MAX_CHASSIS_MEMBERS,
+        "Chassis",
+        skip_not_found=True,
+    )
     result = classify_chassis(chassis)
     systems = []
     if result["kind"] == "unknown":
@@ -224,3 +281,75 @@ def read_server_identity(adapter, address, hardware, credential):
     if result["kind"] != "server":
         raise ValueError("此端点不是物理服务器，不能通过主机装机入口纳管。")
     return result
+
+
+MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
+
+
+def manager_macs(read):
+    """Every usable Manager Ethernet MAC, for sites where no DHCP observation names the BMC MAC."""
+    found = set()
+    for manager in members(read, "/redfish/v1/Managers", 16, "Manager"):
+        path = (field(manager, "EthernetInterfaces") or {}).get("@odata.id")
+        if not path:
+            continue
+        for nic in members(read, path, 64, "Manager 接口"):
+            mac = text(nic, "MACAddress").lower().replace("-", ":")
+            if MAC.fullmatch(mac) and mac not in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
+                found.add(mac)
+    return sorted(found)
+
+
+def read_local_identity(adapter, address, credential, *, expected_serial=None):
+    """Read-only identity of one physical server for the PXEye-local inventory (GET only).
+
+    There is no observed BMC MAC to verify against, so the Manager's own Ethernet MACs are
+    returned as candidates (``bmc_mac_candidates``); the caller decides when more than one.
+    """
+    cache = {}
+
+    def read(path):
+        if path not in cache:
+            cache[path] = adapter.redfish_read(address, path, credential)
+        return cache[path]
+
+    chassis = members(
+        read, "/redfish/v1/Chassis", MAX_CHASSIS_MEMBERS, "Chassis", skip_not_found=True
+    )
+    result = classify_chassis(chassis)
+    systems = []
+    if result["kind"] == "unknown":
+        systems = members(read, "/redfish/v1/Systems", 16, "System")
+        result = classify_device(chassis, systems)
+    if result["kind"] != "server":
+        raise ValueError("此端点不是物理服务器，不能登记为装机设备。")
+    if expected_serial and result["serial"] != expected_serial:
+        raise ValueError("BMC 返回的序列号 %s 与预期序列号不一致，已拒绝。" % result["serial"])
+    system = next(s for s in systems if s.get("@odata.id") == result["system_path"])
+    macs = manager_macs(read)
+    if not macs:
+        raise ValueError("BMC 未报告 Manager 以太网口 MAC，无法确定 BMC MAC。")
+    path = (field(system, "EthernetInterfaces") or {}).get("@odata.id")
+    ethernet = members(read, path, 64, "主机接口") if path else []
+    from pxeye.services.redfish_nics import host_nics
+
+    existing = REDFISH_DEADLINE.get()
+    deadline = time.monotonic() + 15
+    token = REDFISH_DEADLINE.set(min(existing, deadline) if existing else deadline)
+    try:
+        nics = host_nics(read, system, chassis, ethernet, macs[0] if len(macs) == 1 else "")
+    finally:
+        REDFISH_DEADLINE.reset(token)
+    deadline = time.monotonic() + 5
+    token = REDFISH_DEADLINE.set(min(existing, deadline) if existing else deadline)
+    try:
+        processors = processor_inventory(read, system)
+    finally:
+        REDFISH_DEADLINE.reset(token)
+    return result | {
+        "nics": [n for n in nics if n.get("mac_address", "").lower() not in macs],
+        "bmc_mac_candidates": macs,
+        "power_state": text(system, "PowerState") or None,
+        "architecture": processors["architecture"],
+        "cpu_models": processors["cpu_models"],
+    }

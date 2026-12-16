@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import datetime
 import os
 import uuid
 from pathlib import Path
@@ -13,6 +14,12 @@ def sha(value):
 
 def digest(value):
     return sha(json.dumps(value, sort_keys=True, separators=(",", ":")))
+
+
+def local_iso(epoch):
+    """User-facing time: ISO 8601 in the server's local zone with an explicit offset, e.g.
+    ``2026-12-15T23:53:40+08:00``. Stored values stay UTC epoch seconds."""
+    return datetime.datetime.fromtimestamp(float(epoch or 0)).astimezone().isoformat(timespec="seconds")
 
 
 def value_id(value):

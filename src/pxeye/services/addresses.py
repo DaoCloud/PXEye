@@ -9,6 +9,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from pxeye.common import atomic_json, digest, value_id
+from pxeye.installation import local_inventory
 from pxeye.services.equipment import (
     snake,
     mac,
@@ -537,7 +538,8 @@ class ManagementAddresses:
                 raise ValueError("管理接口数量超限。")
             for port in ports:
                 path = port.get("@odata.id", "")
-                nic = self.adapter.redfish_read(address, path, credential)
+                response = self.adapter.redfish_request(address, path, credential)
+                nic = response["data"]
                 if str(nic.get("MACAddress", "")).lower() != row["mac_address"]:
                     continue
                 self.require_patch_capability(address, path, credential)
@@ -547,6 +549,7 @@ class ManagementAddresses:
                         "nic_path": path,
                         "reset_path": reset.get("target"),
                         "current": nic,
+                        "etag": response.get("etag", ""),
                         "identity": identity,
                     }
                 )
@@ -801,6 +804,7 @@ class ManagementAddresses:
         return {"id": token, "rows": redact(rows), "passed": any(r["passed"] for r in rows)}
 
     def start(self, body, owner, actor):
+        local_inventory.require_native(self.adapter, "更新管理地址会写入 NICo 静态地址")
         if set(body) != {"preflight_id", "interface_ids"}:
             raise ValueError("请核对接口预览后提交。")
         with self.equipment.lock, self.lock:

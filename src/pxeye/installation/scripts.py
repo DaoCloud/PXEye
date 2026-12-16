@@ -10,6 +10,7 @@ def script_source(name):
         "accept_config.py",
         "accept_host.py",
         "installer_runtime.py",
+        "installer_gate.py",
     }:
         raise ValueError("Unknown installation script")
     return Path(__file__).with_name(name).read_text()

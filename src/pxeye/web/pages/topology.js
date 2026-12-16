@@ -92,11 +92,11 @@ function topologyDevice(device) {
   );
   const [powerClass, powerLabel] = topologyPower(device),
     powerTime = device.power_state_updated_at
-      ? ` · ${new Date(device.power_state_updated_at).toLocaleString("zh-CN")}`
+      ? ` · ${isoLocal(new Date(device.power_state_updated_at))}`
       : "";
   return `<button class="topology-device topology-${esc(device.kind)}" data-topology-device="${esc(device.id)}" type="button" draggable="${state.topologyEditing ? "true" : "false"}">
    <span class="topology-device-icon">${topologyIcon(device.kind)}</span>
-   <span class="topology-device-main"><strong>${esc(device.serial || device.name || topologyKinds[device.kind] || "设备")}</strong><span class="topology-device-facts"><small><i>BMC 地址</i><b>${esc(topologyPortAddress(bmc))}</b></small><small><i>管理地址</i><b>${esc(topologyPortAddress(management))}</b></small></span></span>
+   <span class="topology-device-main"><strong>${esc(device.serial || device.name || topologyKinds[device.kind] || "设备")}</strong><span class="topology-device-facts"><small><i>BMC 地址</i><b>${esc(bmc ? topologyPortAddress(bmc) : device.registration?.bmc_ip || "—")}</b></small><small><i>管理地址</i><b>${esc(management ? topologyPortAddress(management) : device.registration?.management_ip || "—")}</b></small></span></span>
    ${dpus.length ? `<span class="topology-dpu-count">${topologyIcon("dpu")} ${dpus.length} DPU</span>` : ""}
    <span class="topology-power ${powerClass}" title="${esc(powerLabel + powerTime)}" aria-label="${esc(powerLabel)}"></span>
  </button>`;
@@ -172,7 +172,7 @@ function topologyPage() {
   const count = (kind) =>
     devices.filter((d) =>
       kind === "dpu"
-        ? d.ports.some((p) => p.role?.startsWith("dpu_"))
+        ? d.kind === "dpu" || d.ports.some((p) => p.role?.startsWith("dpu_"))
         : d.kind === kind,
     ).length;
   const actions = state.topologyEditing
@@ -325,6 +325,7 @@ observeUI("click", "topology-device", async (e) => {
     const d = state.equipment?.devices.find(
       (x) => x.id === device.dataset.topologyDevice,
     );
+    if (d?.status === "registered") return registrationDialog(d);
     if (d?.kind === "server") return deviceDetail(d.serial);
     if (d) return equipmentDetail(d.id);
   }

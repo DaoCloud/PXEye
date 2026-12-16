@@ -5,6 +5,7 @@ import json
 import time
 import uuid
 
+from pxeye.services import install_mode
 from pxeye.services.boot_media import BootMedia
 
 
@@ -23,6 +24,8 @@ def site_boot_snapshot(adapter):
     mode = values.get("dhcp_mode", "nico")
     if mode not in ("nico", "external"):
         raise ValueError("站点 DHCP 模式无效，请重新保存引导网络。")
+    # http install mode + external DHCP is not validated; fail before a task freezes it.
+    install_mode.check_combination(install_mode.snapshot(adapter)["mode"], mode)
     if mode == "external" and current.get("status") != "applied":
         raise ValueError("外部 DHCP 配置尚未应用成功；请先确认本站点 Kea 已停止。")
     return {
@@ -34,7 +37,16 @@ def site_boot_snapshot(adapter):
 
 def external_boot(task):
     # Old tasks were created with the native PXE contract, even if site mode changes.
-    return (task.get("boot_network") or {}).get("dhcp_mode") == "external"
+    return (
+        install_mode.task_mode(task) == "nico"
+        and (task.get("boot_network") or {}).get("dhcp_mode") == "external"
+    )
+
+
+def mode_combination(adapter):
+    """Current (install_mode, dhcp_mode) pair; raises ModeForbidden for a rejected combination."""
+    dhcp = site_boot_snapshot(adapter)["dhcp_mode"]
+    return {"install_mode": install_mode.snapshot(adapter)["mode"], "dhcp_mode": dhcp}
 
 
 def status_value(status, key, default=None):

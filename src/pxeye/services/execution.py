@@ -14,19 +14,22 @@ from pathlib import Path
 
 import yaml
 from pxeye.clients.core import CoreClient
-from pxeye.clients.errors import ConfigurationError
+from pxeye.clients.errors import ConfigurationError, RedfishRequestError
 from pxeye.clients.redfish import RedfishClient
 from pxeye.clients.ssh import SSHClient
 from pxeye.clients.process import run
 from pxeye.installation.storage_policy import minimum_disk_bytes, scout_disks, select_disk
 from pxeye.installation.scripts import script_source
 from pxeye.common import sha, atomic_json
+from pxeye.services import install_mode as site_install_mode
 
 
 class Adapter(CoreClient, RedfishClient, SSHClient):
     def __init__(self, config, secret_dir, data_dir):
         self.config = config
         self.resources = self.device_config = self.profiles = None
+        # Bound by Application once the store exists; None until then (no gating).
+        self.gateway = None
         self.secrets = Path(secret_dir)
         self.core_secrets = Path(config.get("core_identity_directory", secret_dir))
         self.data = Path(data_dir)
@@ -53,6 +56,14 @@ class Adapter(CoreClient, RedfishClient, SSHClient):
             run(["ssh-keygen", "-y", "-f", str(self.identity / "ssh_key")]).strip() + "\n"
         )
         public_key.chmod(0o644)
+
+    def install_mode(self):
+        """Live site install-mode snapshot; executors must use frozen task fields instead."""
+        return site_install_mode.snapshot(self)
+
+    @staticmethod
+    def task_install_mode(task):
+        return site_install_mode.task_mode(task)
 
     def installer_public_key(self):
         try:
@@ -271,8 +282,11 @@ class Adapter(CoreClient, RedfishClient, SSHClient):
                 raw = response.read()
                 return json.loads(raw) if raw.strip() else {}
         except Exception as error:
-            raise RuntimeError(
-                f"Redfish {method} 失败（{getattr(error, 'code', type(error).__name__)}）。"
+            code = getattr(error, "code", None)
+            # The HTTP status lets the ActionGateway tell a refusal (4xx) from an unknown outcome.
+            raise RedfishRequestError(
+                f"Redfish {method} 失败（{code if code is not None else type(error).__name__}）。",
+                code if isinstance(code, int) else None,
             ) from None
 
     def login_credential(self, device):
@@ -377,6 +391,11 @@ print(json.dumps({'serial':Path('/sys/class/dmi/id/product_serial').read_text().
                 raise RuntimeError("安装材料无法访问：" + material["name"]) from None
 
     def preflight(self, serial, hostname, *, native_observation=None):
+        if site_install_mode.snapshot(self)["mode"] == "http":
+            # HTTP mode never consults NICo; the local inventory and device plan decide.
+            from pxeye.services import http_tasks
+
+            return http_tasks.single(self, serial, hostname)
         if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", hostname):
             raise ValueError("hostname 使用 1–63 位小写字母、数字和短横线。")
         device = self.device(serial, bind_intent=False)
@@ -547,11 +566,14 @@ print(json.dumps({'serial':Path('/sys/class/dmi/id/product_serial').read_text().
         ai = data["autoinstall"]
         # The authenticated installer console binds this key to the task. Keep
         # it across cloud-init's first boot so strict SSH verifies that identity.
-        ai.setdefault("user-data", {}).update(ssh_deletekeys=False, timezone=device["timezone"])
-        ai["timezone"] = device["timezone"]
+        timezone = device.get("timezone")
+        if not timezone:
+            raise RuntimeError("设备缺少时区（应来自安装方案），不能渲染安装配置。")
+        ai.setdefault("user-data", {}).update(ssh_deletekeys=False, timezone=timezone)
+        ai["timezone"] = timezone
         # Cloud-init may update localtime after timedated cached the live image's
         # zone. Reapply through the service on first boot before acceptance.
-        timezone_command = ["timedatectl", "set-timezone", device["timezone"]]
+        timezone_command = ["timedatectl", "set-timezone", timezone]
         firstboot_commands = ai["user-data"].setdefault("runcmd", [])
         if timezone_command not in firstboot_commands:
             firstboot_commands.append(timezone_command)
@@ -607,10 +629,11 @@ print(json.dumps({'serial':Path('/sys/class/dmi/id/product_serial').read_text().
             "task_id": task["id"],
             "serial": device["serial"],
             "hostname": task["hostname"],
-            "instance_id": device["instance_id"],
-            "disk_wwn": device["disk_wwn"],
-            "boot_mac": device["boot_mac"],
-            "profile": device["profile"],
+            # HTTP-mode devices have no Instance/WWN; tolerate absent keys instead of KeyError.
+            "instance_id": device.get("instance_id"),
+            "disk_wwn": device.get("disk_wwn"),
+            "boot_mac": device.get("boot_mac") or (task.get("installation_plan") or {}).get("boot_mac"),
+            "profile": device.get("profile") or device.get("first_install_profile"),
             "submitted_by": task["actor"],
             "profile_version": device.get("profile_version"),
             "profile_revision": device.get("profile_revision"),

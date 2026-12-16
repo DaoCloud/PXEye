@@ -3,7 +3,7 @@
 import re
 import subprocess
 from pathlib import Path
-from pxeye.clients.errors import RPCRequestError, RPCMethodUnavailableError
+from pxeye.clients.errors import RPCRequestError, RPCMethodUnavailableError, RequestNotSent
 
 
 def run(argv, *, text=None, timeout=40, env=None):
@@ -62,10 +62,17 @@ def run(argv, *, text=None, timeout=40, env=None):
                 raise RuntimeError("仅活动的站点子网可以配置 DHCP 地址池。")
         if Path(argv[0]).name in ("ssh", "sshpass"):
             if "REMOTE HOST IDENTIFICATION HAS CHANGED" in result.stderr:
-                raise RuntimeError(
+                raise RequestNotSent(
                     "SSH 主机密钥与本轮可信记录不同；请通过认证 BMC 控制台核实后继续验收。"
                 )
             if "Permission denied" in result.stderr:
-                raise RuntimeError("SSH 认证失败；请检查本轮安装的登录账号与认证配置。")
+                raise RequestNotSent("SSH 认证失败；请检查本轮安装的登录账号与认证配置。")
+        if Path(argv[0]).name == "grpcurl" and re.search(
+            r"Failed to dial target host|Code: (?:InvalidArgument|NotFound|PermissionDenied|"
+            r"Unauthenticated|FailedPrecondition|AlreadyExists|OutOfRange|Unimplemented)\b",
+            result.stderr,
+        ):
+            # Refused by the server or never connected: the write had no effect.
+            raise RequestNotSent(f"{Path(argv[0]).name} 执行失败（退出码 {result.returncode}）。")
         raise RuntimeError(f"{Path(argv[0]).name} 执行失败（退出码 {result.returncode}）。")
     return result.stdout

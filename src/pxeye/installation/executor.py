@@ -20,6 +20,8 @@ from pxeye.services.boot_transport import BootTransport, external_boot
 from pxeye.installation.accept_config import validate_config
 from pxeye.installation.acceptance_skips import apply_skips, refresh_skips
 from pxeye.installation.install_events import observations
+from pxeye.installation.drivers import driver_for
+from pxeye.services import install_mode as site_install_mode
 from pxeye.installation.boot_control import (
     in_uefi,
     selection as boot_selection,
@@ -267,6 +269,38 @@ class Executor:
             flush=True,
         )
 
+    def gated(self, task, action, purpose, call, *, origin="task"):
+        """Run one externally visible write through the ActionGateway (record before send).
+
+        The operator confirmed the task at creation; this self-issues a task-bound grant for
+        the writes that task is allowed to make, so Nico-mode behaviour is unchanged.  Each call
+        gets a unique idempotency key (an unknown outcome still blocks later same-kind writes).
+        """
+        gateway = getattr(self.adapter, "gateway", None)
+        if gateway is None:
+            return call()
+        attempt = (task.get("retry_attempt") or {}).get("number", 0)
+        params = {
+            "serial": task.get("device"),
+            "purpose": purpose,
+            "attempt": attempt,
+            "origin": origin,
+            "idempotency_key": "%s:%s:%s:%s:%s"
+            % (
+                task["id"], attempt, action, purpose,
+                self.store.ledger_count(task["id"], action, purpose) + 1,
+            ),
+        }
+        grant = gateway.issue_grant(action, task_id=task["id"], kind="task", ttl=900)
+        return gateway.execute(task["id"], action, params, call, grant=grant).value
+
+    def cancel_boot(self, task):
+        return driver_for(task, self.adapter, self).cancel(task)
+
+    def close_waits(self, task):
+        """HTTP only: the erase gate passed, so ending the task waits for the installer."""
+        return driver_for(task, self.adapter, self).close_waits(task)
+
     def check_close_requested(self, task):
         current = self.store.get(task["id"])
         if current and current.get("close_request", {}).get("state") == "requested":
@@ -277,10 +311,11 @@ class Executor:
         """Acknowledge a close request from the task's own execution thread."""
         current = self.store.get(task["id"]) or task
         request = current.get("close_request") or task.get("close_request")
-        if not request or request.get("state") != "requested":
+        # "closing" (HTTP, after the erase gate) resumes a wait that was interrupted by a restart.
+        if not request or request.get("state") not in ("requested", "closing"):
             return current
         try:
-            self.boot_transport.cancel(current)
+            self.cancel_boot(current)
         except Exception as error:
             request.update(state="failed", error=str(error))
             current.update(
@@ -317,6 +352,8 @@ class Executor:
                 "message": (
                     "Core 已取消本轮引导并确认介质清理；释放设备占用，保留任务与 NICo 资源。"
                     if external_boot(current)
+                    else "已撤销本任务的 HTTP 引导凭据并恢复启动配置；未写入 NICo。"
+                    if site_install_mode.task_mode(current) == "http"
                     else "操作员结束任务并释放设备占用；保留任务历史和 NICo 资源。"
                 ),
             }
@@ -372,7 +409,11 @@ class Executor:
                 scout_cleanup_reboot=1,
             )
             try:
-                self.adapter.core(["machine", "reboot", "--machine", machine_id])
+                self.gated(
+                    task, "NICO_MACHINE_REBOOT", "scout_cleanup_reboot",
+                    lambda: self.adapter.core(["machine", "reboot", "--machine", machine_id]),
+                    origin="recovery",
+                )
             except Exception as error:
                 attempt.update(state="unknown", completed_at=time.time())
                 self.store.save(task)
@@ -411,7 +452,11 @@ class Executor:
             scout_discovery_reboot=attempt["number"],
         )
         try:
-            self.adapter.core(["machine", "reboot", "--machine", machine_id])
+            self.gated(
+                task, "NICO_MACHINE_REBOOT", "scout_discovery_reboot",
+                lambda: self.adapter.core(["machine", "reboot", "--machine", machine_id]),
+                origin="recovery",
+            )
         except Exception as error:
             attempt.update(state="unknown", completed_at=time.time())
             self.store.save(task)
@@ -496,6 +541,10 @@ class Executor:
 
     @frozen_plan
     def run(self, task):
+        """Dispatch on the task's frozen install mode (missing field = nico)."""
+        return driver_for(task, self.adapter, self).run(task)
+
+    def run_nico(self, task):
         folder = self.adapter.data / "tasks" / task["id"]
         folder.mkdir(parents=True, mode=0o700, exist_ok=True)
         console = None
@@ -534,8 +583,11 @@ class Executor:
                     "planning",
                     "同步本任务已确认的设备规划到 NICo；尚未更新安装配置或发送 PXE。",
                 )
-                DevicePlans(self.adapter, Resources(self.adapter, self.store)).synchronize(
-                    task["device"], "hardware"
+                self.gated(
+                    task, "NICO_EXPECTED_WRITE", "plan_synchronize",
+                    lambda: DevicePlans(self.adapter, Resources(self.adapter, self.store)).synchronize(
+                        task["device"], "hardware"
+                    ),
                 )
                 self.bind_synchronized_plan(task, self.adapter.installation_plan(task["device"]))
                 self.boot_transport.prepare(task, "INSTALLATION", device=device)
@@ -556,7 +608,10 @@ class Executor:
                     "已生成安装配置；hostname 和 UI 任务回执将写入新系统。",
                     sha256=digest,
                 )
-                self.adapter.update_instance_os(device["instance_id"], config)
+                self.gated(
+                    task, "NICO_INSTANCE_CONFIG", "reinstall_os_config",
+                    lambda: self.adapter.update_instance_os(device["instance_id"], config),
+                )
                 instance = self.adapter.instance(device)
                 if sha(instance["config"]["os"]["user_data"]) != digest:
                     raise RuntimeError("Core 配置读回摘要不匹配。")
@@ -575,8 +630,9 @@ class Executor:
                 self.event(
                     task, "network", "同步本设备 NICo 固定地址与安装目标；失败不重放地址写入。"
                 )
-                task["address_assignment"] = self.adapter.assign_install_address(
-                    task["installation_plan"]
+                task["address_assignment"] = self.gated(
+                    task, "NICO_IPAM_WRITE", "reinstall_static_address",
+                    lambda: self.adapter.assign_install_address(task["installation_plan"]),
                 )
                 self.event(task, "network", "NICo 固定地址已写入并读回，随后从该地址引导新系统。")
                 task["delivery_verification"] = self.adapter.verify_install_delivery(device, task)
@@ -587,8 +643,11 @@ class Executor:
                 )
                 task["reinstall_boot_requested"] = True
                 self.store.save(task)
-                self.adapter.core(
-                    ["instance", "reboot", "--instance", device["instance_id"], "--custom-pxe"]
+                self.gated(
+                    task, "NICO_INSTANCE_REBOOT", "reinstall_custom_pxe",
+                    lambda: self.adapter.core(
+                        ["instance", "reboot", "--instance", device["instance_id"], "--custom-pxe"]
+                    ),
                 )
                 task["native_reinstall_requests"] = 1
                 self.event(task, "boot", "NICo 已接受重装请求，等待主机网络引导。")
@@ -783,6 +842,8 @@ class Executor:
     @staticmethod
     def can_restart_preinstall(task):
         """Only a reinstall stopped before any installation configuration or power request."""
+        if site_install_mode.task_mode(task) == "http":
+            return False
         allowed = {"queued", "preflight", "planning", "materials"}
         return (
             task.get("status") == "needs_attention"
@@ -861,6 +922,8 @@ class Executor:
 
     @staticmethod
     def can_prepare(task):
+        if site_install_mode.task_mode(task) == "http":
+            return False
         return (
             task.get("mode") == "first_install"
             and task.get("deferred_bootstrap") is True
@@ -899,6 +962,8 @@ class Executor:
         return self.attempt_text(task)
 
     def can_retry_install(self, task):
+        if site_install_mode.task_mode(task) == "http":
+            return False
         allowed = (
             task.get("mode") == "first_install"
             and task.get("native_allocation_requests") == 1
@@ -963,6 +1028,8 @@ class Executor:
     @staticmethod
     def can_start_automatic_recovery(task):
         """Whether an accepted install may enter the bounded BIOS recovery runbook."""
+        if site_install_mode.task_mode(task) == "http":
+            return False
         requests = int(task.get("native_reinstall_requests") or 0) + int(
             task.get("native_allocation_requests") or 0
         )
@@ -1076,7 +1143,10 @@ class Executor:
             recovery["state"] = "config_requesting"
             self.store.save(task)
             if plan["before"].get("BootOrderNext") != plan["body"]["BootOrderNext"]:
-                apply_boot(self.adapter, device, plan)
+                self.gated(
+                    task, "BMC_BOOT_WRITE", "recovery_boot_order",
+                    lambda: apply_boot(self.adapter, device, plan), origin="recovery",
+                )
                 config_detail = "启动顺序已写入并读回一致。"
             else:
                 config_detail = "启动顺序已经符合目标，无需重复写入。"
@@ -1211,7 +1281,11 @@ class Executor:
         )
         self.store.save(task)
         try:
-            self.adapter.core(["machine", "reboot", "--machine", device["machine_id"]])
+            self.gated(
+                task, "NICO_MACHINE_REBOOT", "failed_bios_reboot",
+                lambda: self.adapter.core(["machine", "reboot", "--machine", device["machine_id"]]),
+                origin="recovery",
+            )
         except Exception as error:
             request.update(state="unknown", error=str(error))
             recovery["state"] = "unknown"
@@ -1392,7 +1466,10 @@ class Executor:
         )
         self.store.save(task)
         try:
-            apply_boot(self.adapter, device, plan)
+            self.gated(
+                task, "BMC_BOOT_WRITE", "standard_pxe_once",
+                lambda: apply_boot(self.adapter, device, plan), origin="recovery",
+            )
             retry["state"] = "reset_requesting"
             retry["configured_at"] = time.time()
             recovery["state"] = "standard_pxe_reset_requesting"
@@ -1401,8 +1478,12 @@ class Executor:
             if not current.startswith("Assigned/Ready"):
                 raise RuntimeError("NICo 已离开 Assigned/Ready，不执行单次PXE重启。")
             self.store.save(task)
-            self.adapter.redfish(
-                device, "/Actions/ComputerSystem.Reset", "POST", {"ResetType": "ForceRestart"}
+            self.gated(
+                task, "BMC_POWER_RESET", "standard_pxe_reset",
+                lambda: self.adapter.redfish(
+                    device, "/Actions/ComputerSystem.Reset", "POST", {"ResetType": "ForceRestart"}
+                ),
+                origin="recovery",
             )
         except Exception as error:
             recovery["state"] = "unknown"
@@ -1488,12 +1569,19 @@ class Executor:
             "安装器已成功收尾并退出；BMC确认停在UEFI，准备一次磁盘启动恢复。",
             recovery=True,
         )
-        apply_boot(self.adapter, device, plan)
+        self.gated(
+            task, "BMC_BOOT_WRITE", "disk_boot_recovery",
+            lambda: apply_boot(self.adapter, device, plan), origin="recovery",
+        )
         task["disk_exit_compatibility"]["state"] = "reset_requesting"
         self.check_bound(device, task)
         self.store.save(task)
-        self.adapter.redfish(
-            device, "/Actions/ComputerSystem.Reset", "POST", {"ResetType": "ForceRestart"}
+        self.gated(
+            task, "BMC_POWER_RESET", "disk_boot_reset",
+            lambda: self.adapter.redfish(
+                device, "/Actions/ComputerSystem.Reset", "POST", {"ResetType": "ForceRestart"}
+            ),
+            origin="recovery",
         )
         task["disk_exit_compatibility"].update(state="reset_accepted", reboot_accepted=True)
         self.event(
@@ -1645,8 +1733,11 @@ class Executor:
                 "boot",
                 "按管理员确认重新安装原系统盘；复用原 Instance，不重复接入清理、分配地址或自动重放启动请求。",
             )
-            self.adapter.core(
-                ["instance", "reboot", "--instance", device["instance_id"], "--custom-pxe"]
+            self.gated(
+                task, "NICO_INSTANCE_REBOOT", "install_retry_custom_pxe",
+                lambda: self.adapter.core(
+                    ["instance", "reboot", "--instance", device["instance_id"], "--custom-pxe"]
+                ),
             )
             task["native_retry_requests"] = task.get("native_retry_requests", 0) + 1
             task["retry_attempt"]["state"] = "accepted"
@@ -1950,6 +2041,8 @@ class Executor:
 
     @frozen_plan
     def can_resume(self, task):
+        if site_install_mode.task_mode(task) == "http":
+            return False
         if (
             task.get("native_reinstall_requests") != 1
             and task.get("native_allocation_requests") != 1
@@ -2154,7 +2247,10 @@ class Executor:
             if console:
                 console.detach()
 
-    def finish(self, task, device, console, folder, known, trusted_key, initial, recovery_count):
+    def finish(
+        self, task, device, console, folder, known, trusted_key, initial, recovery_count,
+        before_complete=None,
+    ):
         reboot_script = """import subprocess
 subprocess.run(['systemctl','reboot','--no-block'],check=True)
 print('NORMAL_REBOOT_REQUESTED')
@@ -2177,7 +2273,10 @@ print('NORMAL_REBOOT_REQUESTED')
                 task["normal_reboot_requested"] = True
                 task["normal_reboot_state"] = "requesting"
                 self.store.save(task)
-                self.adapter.ssh(device, reboot_script, known=known)
+                self.gated(
+                    task, "HOST_OS_REBOOT", "normal_reboot_acceptance",
+                    lambda: self.adapter.ssh(device, reboot_script, known=known),
+                )
                 task["normal_reboot_state"] = "accepted"
                 self.store.save(task)
             after = None
@@ -2209,6 +2308,10 @@ print('NORMAL_REBOOT_REQUESTED')
         refresh_skips(self, task)
         apply_skips({"report": after}, task)
         self.check_bound(device, task)
+        if before_complete:
+            # HTTP mode restores the BMC boot configuration while the task still holds its
+            # device lease; the task only becomes ``completed`` after this returns.
+            before_complete()
         system = self.adapter.redfish(device)
         if system.get("Boot", {}).get("BootSourceOverrideEnabled") != "Disabled":
             raise RuntimeError("最终 BMC 启动覆盖仍未禁用。")
@@ -2233,8 +2336,8 @@ print('NORMAL_REBOOT_REQUESTED')
             "hostname": task["hostname"],
             "installation_mode": task.get("mode", "reinstall"),
             "disk_serial": device.get("disk_serial"),
-            "instance_id": device["instance_id"],
-            "config_version": task["config_version"],
+            "instance_id": device.get("instance_id"),
+            "config_version": task.get("config_version"),
             "user_data_sha256": task["user_data_sha256"],
             "initial": initial,
             "after_reboot": after,
@@ -2251,6 +2354,10 @@ print('NORMAL_REBOOT_REQUESTED')
             "bmc_override": "Disabled",
             "unattended_standard_boot_certified": False,
         }
+        if site_install_mode.task_mode(task) == "http":
+            from pxeye.installation import http_receipt
+
+            task["receipt"]["mode_evidence"] = http_receipt.evidence(task, device)
         (folder / "receipt.json").write_text(json.dumps(task["receipt"], indent=2))
         self.register_installed(task, device, known)
         self.event(
@@ -2276,7 +2383,9 @@ print('NORMAL_REBOOT_REQUESTED')
             "source": "trusted-ssh-target-disk",
             "task_id": task["id"],
             "serial": task["device"],
-            "config_version": task["config_version"],
+            # HTTP-mode tasks have no NICo Instance, hence no config_version (None).
+            "config_version": task.get("config_version"),
+            "install_mode": site_install_mode.task_mode(task),
             "checked_at": report["checked_at"],
             "installer_log_sha256": report["installer_log_sha256"],
             "hostkey_fingerprint": report["hostkey_fingerprint"],
@@ -2296,7 +2405,8 @@ print('NORMAL_REBOOT_REQUESTED')
             saved = self.adapter.identity / (device["serial"] + ".known_hosts")
             saved.write_text(known.read_text())
             saved.chmod(0o600)
-        self.adapter.remember_connection(device, task)
+        if site_install_mode.task_mode(task) != "http":
+            self.adapter.remember_connection(device, task)
 
     def task_device(self, task):
         if task.get("execution_device"):
@@ -2313,6 +2423,11 @@ print('NORMAL_REBOOT_REQUESTED')
         return device
 
     def check_bound(self, device, task):
+        if site_install_mode.task_mode(task) == "http":
+            # No Instance exists; the BMC identity is the only live binding to re-check.
+            if self.adapter.redfish(device).get("SerialNumber") != device["serial"]:
+                raise RuntimeError("执行中 BMC 身份变化。")
+            return
         instance = self.adapter.instance(device)
         os_config = instance["config"]["os"]
         if (

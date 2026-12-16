@@ -10,6 +10,23 @@ service:
   type: NodePort
   port: 80
   nodePort: 31808
+# Optional HTTP boot listener (shim/grub/kernel/initrd/ISO/seed), separate from the UI.
+# Off by default; native NICo mode is unaffected.  No address or pool is set here: the
+# address that boot clients use is provided by the site (e.g. a LoadBalancer/NodePort
+# fronted by the site DHCP) and never committed to this repository.
+bootService:
+  enabled: false
+  containerPort: 8081
+  service:
+    type: ClusterIP            # LoadBalancer or NodePort, chosen per site
+    port: 8081
+    nodePort: ''
+    # Local preserves the boot client's source IP, which claim binding depends on.
+    externalTrafficPolicy: Local
+    annotations: {}
+  # Required when bootService.enabled: the base URL boot clients use to reach the listener
+  # (set per site, never committed here). Without it the Host header would be trusted.
+  publicBaseUrl: ''
 auth:
   existingSecret: ''
 nodeSelector: {}
@@ -37,6 +54,17 @@ siteBootstrap:
 siteCredentials:
   newSite: false
   existingSecret: ''
+# Site install mode seed ("nico" | "http"); empty keeps the default (nico) until an operator sets it.
+# The mode is stored in data/config/site-install-mode.json once set; this value only seeds it.
+installMode: ''
+# Deployment-only site rules; the UI/API cannot change these.
+sitePolicy:
+  forbidSiteExplorer: false   # reject enabling Site Explorer / machine creation in any mode
+  forbidNicoMode: false       # reject creating tasks in native NICo mode
+  requireExplicitMode: false  # no recorded or seeded mode => all gated writes are rejected
+# Action gateway: off | audit (record, do not block ungated writes) | on (enforce grants).
+actionGateway:
+  enforce: audit
 # Kubernetes namespace that owns NICo DHCP/PXE/DNS/NTP runtime resources.
 # This is a deployment target, not a physical-network parameter.  Empty means
 # the PXEye release namespace.  Set it only when PXEye is intentionally

@@ -11,6 +11,27 @@ from pxeye.bootstrap import Application
 from pxeye.api.http import Handler
 
 
+def start_boot_service(app, config, main_port):
+    """Optional second listener for HTTP boot; off unless ``boot_service.enabled``."""
+    settings = dict(config.get("boot_service") or {})
+    # The chart passes these as environment so the site config file stays untouched.
+    if os.environ.get("BOOT_SERVICE_PORT"):
+        settings.update(enabled=True, port=int(os.environ["BOOT_SERVICE_PORT"]))
+    if os.environ.get("BOOT_SERVICE_PUBLIC_BASE_URL"):
+        settings["public_base_url"] = os.environ["BOOT_SERVICE_PUBLIC_BASE_URL"]
+    if not settings.get("enabled"):
+        return None
+    port = int(settings.get("port", 8081))
+    if port == main_port:
+        raise SystemExit("boot_service.port must differ from the operator UI port")
+    from pxeye.api.boot_http import start
+
+    server = start(app, settings | {"port": port})
+    # One shared instance: the listener and the executor serialize claim writes on its lock.
+    app.adapter.boot_service = server.boot
+    return server
+
+
 def main():
     parser = argparse.ArgumentParser(description="PXEye infrastructure operations console")
     parser.add_argument("--version", action="version", version="%(prog)s " + __version__)
@@ -50,6 +71,7 @@ def main():
     )
     server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler)
     server.app = app
+    start_boot_service(app, config, int(os.environ.get("PORT", "8080")))
     server.serve_forever()
 
 
