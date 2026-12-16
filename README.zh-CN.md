@@ -92,6 +92,80 @@ PXEye 使用 Python HTTP 后端、SQLite/WAL 和原生 JavaScript/CSS。同一�
 
 Kubernetes 创建、工作负载调度、固件分发、Fabric 配置和多租户 RBAC 不属于当前产品范围。详见[系统架构](docs/architecture.zh-CN.md)和[安全说明](SECURITY.zh-CN.md)。
 
+## 系统架构与相关仓库
+
+PXEye 是产品控制面，与持有基础设施生命周期状态的 NICo Core，以及 NICo 使用的 libredfish 客户端库协同工作。本节说明各部分如何配合，以及各类变更应落在哪个仓库。PXEye 自身的运行时与模块见[系统架构](docs/architecture.zh-CN.md)。
+
+### 分层
+
+| 层 | 组件 | 职责 |
+| --- | --- | --- |
+| 产品控制面 / UI | PXEye | 设备规划、OS 库、装机任务、按站点的装机模式（NICo 原生或 PXEye HTTP Boot）、BMC 写操作的动作网关、监控配置 |
+| 基础设施控制面 | NICo Core（来自 infra-controller） | `nico-api`、带 NICo hook 的 Kea DHCP、PXE/iPXE 服务、Site Explorer、preingestion、machine / switch / power-shelf 控制器、hardware-health（Redfish、NVUE、NMX 遥测；`/metrics` 与 `/telemetry`） |
+| 厂商适配 | libredfish | NICo 使用的 Redfish 客户端库；承载厂商相关的 Redfish 行为差异 |
+| 设备 | 计算托盘（BMC 与主机）、电源架、交换机（BMC 与 NVOS） | 被管硬件 |
+| 可观测性 | Prometheus 与 Grafana | Prometheus 抓取 hardware-health 的 `/telemetry`；Grafana 展示仪表盘 |
+
+```text
+ 运维人员
+    |
+    v
++----------------------------+        +-------------------------------+
+| PXEye（UI + 控制面）       |------->| Prometheus / Grafana          |
+| 规划 - OS 库 - 任务        |  配置  +---------------+---------------+
+| 站点装机模式               |                        ^ 抓取 /telemetry
+| 动作网关（BMC 写操作）     |                        |
++--------+-------------+-----+                        |
+         | API         | HTTP Boot（PXEye 模式）      |
+         v             |                              |
++----------------------+--+                           |
+| NICo Core                |---------------------------+
+| nico-api - Kea+hook      |   hardware-health
+| PXE/iPXE - Site Explorer |
+| preingestion - 控制器    |
++-----------+--------------+
+            | Redfish（经 libredfish）/ NVUE / NMX / DHCP / PXE
+            v
++---------------------------------------------+
+| 设备：计算托盘 BMC/主机、电源架、           |
+| 交换机 BMC 与 NVOS                           |
++---------------------------------------------+
+```
+
+### 装机路径
+
+| 路径 | 流程 |
+| --- | --- |
+| NICo 原生 | 设备由 NICo 探索并纳管（Site Explorer、preingestion），再通过 NICo 创建实例，由 NICo 驱动 DHCP、PXE/iPXE 与供给。PXEye 通过 NICo API 规划并编排。 |
+| PXEye HTTP Boot | PXEye 通过 HTTP 提供引导材料，并向安装器下发 `nocloud-net` seed；目标机引导后从 PXEye 提供的介质安装，并向任务回报。安装本身不要求经过 NICo 纳管。 |
+
+装机模式在 PXEye 中按站点选择。
+
+### 相关仓库
+
+| 名称 | 角色 | 我们使用的仓库 | 上游 |
+| --- | --- | --- | --- |
+| PXEye | 产品：OS 装机控制台、规划、动作网关、监控配置 | [DaoCloud/PXEye](https://github.com/DaoCloud/PXEye)（本仓库） | 无 |
+| infra-controller | NICo 核心（Rust） | [SSmallMonster/infra-controller](https://github.com/SSmallMonster/infra-controller)（fork） | [dsx-ai-factory/infra-controller](https://github.com/dsx-ai-factory/infra-controller) |
+| libredfish | NICo 使用的 Redfish 客户端库 | [SSmallMonster/libredfish](https://github.com/SSmallMonster/libredfish)（fork） | [dsx-ai-factory/libredfish](https://github.com/dsx-ai-factory/libredfish)（其本身 fork 自 [NVIDIA/libredfish](https://github.com/NVIDIA/libredfish)） |
+| nvke | NVIDIA Kubernetes Engine 管理面 | [dsx-ai-factory/nvke](https://github.com/dsx-ai-factory/nvke) | 无（无 fork） |
+| cluster-api-provider-nico | 为 NICo 裸金属节点供给的 Cluster API 基础设施 provider | [dsx-ai-factory/cluster-api-provider-nico](https://github.com/dsx-ai-factory/cluster-api-provider-nico) | 无（无 fork） |
+
+### 变更归属
+
+| 变更类型 | 仓库 |
+| --- | --- |
+| 新的 BMC 厂商差异 | libredfish，再更新 infra-controller 中的依赖版本 |
+| NICo 的厂商/硬件适配、部署所需最小修复 | infra-controller（fork） |
+| 装机流程、OS 库、装机模式、界面 | PXEye |
+| 动作网关、BMC 写操作 | PXEye |
+| 监控端点清单与仪表盘 | PXEye |
+| 集群供给 / Kubernetes 层 | nvke、cluster-api-provider-nico：仅作参考，不修改 |
+
+### 分支与交付约定
+
+- PXEye 基于已提交的源码构建，见[仓库规则](AGENTS.md)。
+
 ## 项目文档
 
 所有公开项目文档均提供英文和简体中文。操作指南、设计参考和贡献说明统一收录在[文档中心](docs/README.zh-CN.md)。[变更记录](CHANGELOG.zh-CN.md)按能力里程碑组织。

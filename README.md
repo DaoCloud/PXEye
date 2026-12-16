@@ -92,6 +92,80 @@ The current **technical preview** targets a single site, one service replica and
 
 Kubernetes provisioning, workload scheduling, firmware distribution, fabric configuration and multi-tenant RBAC are outside the current product scope. See [Architecture](docs/architecture.md) and [Security](SECURITY.md).
 
+## System architecture and related repositories
+
+PXEye is the product control plane. It works with NICo Core, which owns infrastructure lifecycle state, and with the libredfish client library that NICo uses. This section shows how the pieces fit together and where each kind of change belongs. For PXEye's own runtime and modules, see [Architecture](docs/architecture.md).
+
+### Layers
+
+| Layer | Component | Responsibility |
+| --- | --- | --- |
+| Product control plane / UI | PXEye | Device planning, OS library, install tasks, per-site install mode (NICo native or PXEye HTTP Boot), action gateway for BMC writes, monitoring configuration |
+| Infrastructure control plane | NICo Core (from infra-controller) | `nico-api`, Kea DHCP with the NICo hook, PXE/iPXE service, Site Explorer, preingestion, machine / switch / power-shelf controllers, hardware-health (Redfish, NVUE and NMX telemetry; `/metrics` and `/telemetry`) |
+| Vendor adaptation | libredfish | Redfish client library used by NICo; carries vendor-specific Redfish behavior |
+| Devices | Compute trays (BMC and host), power shelves, switches (BMC and NVOS) | Managed hardware |
+| Observability | Prometheus and Grafana | Prometheus scrapes hardware-health `/telemetry`; Grafana renders dashboards |
+
+```text
+ Operator
+    |
+    v
++----------------------------+        +-------------------------------+
+| PXEye (UI + control plane) |------->| Prometheus / Grafana          |
+| plan - OS library - tasks  |  cfg   +---------------+---------------+
+| site install mode          |                        ^ scrape /telemetry
+| action gateway (BMC writes)|                        |
++--------+-------------+-----+                        |
+         | API         | HTTP Boot (PXEye mode)       |
+         v             |                              |
++----------------------+--+                           |
+| NICo Core                |---------------------------+
+| nico-api - Kea+hook      |   hardware-health
+| PXE/iPXE - Site Explorer |
+| preingestion - controllers
++-----------+--------------+
+            | Redfish (via libredfish) / NVUE / NMX / DHCP / PXE
+            v
++---------------------------------------------+
+| Devices: compute tray BMC/host, power shelf,|
+| switch BMC and NVOS                          |
++---------------------------------------------+
+```
+
+### Install paths
+
+| Path | Flow |
+| --- | --- |
+| NICo native | Devices are explored and ingested by NICo (Site Explorer, preingestion), then an instance is created through NICo, which drives DHCP, PXE/iPXE and provisioning. PXEye plans and orchestrates through the NICo API. |
+| PXEye HTTP Boot | PXEye serves the boot material over HTTP and hands the installer a `nocloud-net` seed; the target boots, installs from PXEye-served media and reports back to the task. NICo ingestion is not required for the install itself. |
+
+The install mode is chosen per site in PXEye.
+
+### Related repositories
+
+| Name | Role | Repository we use | Upstream |
+| --- | --- | --- | --- |
+| PXEye | Product: OS install console, planning, action gateway, monitoring configuration | [DaoCloud/PXEye](https://github.com/DaoCloud/PXEye) (this repository) | None |
+| infra-controller | NICo core (Rust) | [SSmallMonster/infra-controller](https://github.com/SSmallMonster/infra-controller) (fork) | [dsx-ai-factory/infra-controller](https://github.com/dsx-ai-factory/infra-controller) |
+| libredfish | Redfish client library used by NICo | [SSmallMonster/libredfish](https://github.com/SSmallMonster/libredfish) (fork) | [dsx-ai-factory/libredfish](https://github.com/dsx-ai-factory/libredfish) (itself a fork of [NVIDIA/libredfish](https://github.com/NVIDIA/libredfish)) |
+| nvke | NVIDIA Kubernetes Engine management plane | [dsx-ai-factory/nvke](https://github.com/dsx-ai-factory/nvke) | None (no fork) |
+| cluster-api-provider-nico | Cluster API infrastructure provider that provisions NICo bare-metal nodes | [dsx-ai-factory/cluster-api-provider-nico](https://github.com/dsx-ai-factory/cluster-api-provider-nico) | None (no fork) |
+
+### Where changes go
+
+| Change type | Repository |
+| --- | --- |
+| New BMC vendor quirk | libredfish, then update the dependency revision in infra-controller |
+| Vendor/hardware adaptation in NICo, minimal deployment fix | infra-controller (fork) |
+| Install workflow, OS library, install modes, UI | PXEye |
+| Action gateway, BMC write operations | PXEye |
+| Monitoring endpoint inventory and dashboards | PXEye |
+| Cluster provisioning / Kubernetes layer | nvke, cluster-api-provider-nico: reference only, no changes |
+
+### Branch and delivery conventions
+
+- PXEye builds from committed source; see the [repository rules](AGENTS.md).
+
 ## Documentation
 
 All public project documentation is available in English and Simplified Chinese. Start with the [documentation index](docs/README.md) for operational guides, design references and contribution information. The [changelog](CHANGELOG.md) records capability milestones.
