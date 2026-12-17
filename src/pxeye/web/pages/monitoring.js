@@ -7,6 +7,13 @@ const monStates = {
   pending: ["等待采集", "blue"],
   ok: ["采集正常", "green"],
 };
+const monIntervals = [
+  ["30", "30 秒"],
+  ["60", "1 分钟"],
+  ["300", "5 分钟"],
+  ["600", "10 分钟"],
+  ["1800", "30 分钟"],
+];
 state.monFilters = { status: "", kind: "", rack: "", query: "" };
 state.mon = null;
 state.monStatus = null;
@@ -237,7 +244,13 @@ function monitoringPage() {
         `<button type="button" class="mon-stat" ${all.length ? "" : "disabled"} data-live="mon-stat" data-state="${key}" aria-pressed="${f.status === key}"><span>${title}</span><strong>${key ? all.filter((e) => e.state === key).length : all.length}</strong></button>`,
     )
     .join("");
-  const bar = `<section class="mon-overview"><div class="mon-service"><strong>采集服务</strong>${monService()}<span>就绪副本 ${h?.ready_replicas ?? "—"}</span><span>最近检查 ${monTime(state.monStatus?.checked_at)}</span></div><div class="mon-stats">${summary}</div></section>`;
+  const interval = selectField(
+    "mon-status-interval",
+    "状态检查间隔",
+    monIntervals,
+    String(statusInterval),
+  );
+  const bar = `<section class="mon-overview"><div class="mon-service"><strong>采集服务</strong>${monService()}<span>就绪副本 ${h?.ready_replicas ?? "—"}</span><span>最近检查 ${monTime(state.monStatus?.checked_at)}</span><div class="mon-interval">${interval}${button("保存", "mon-interval-save", true)}</div></div><div class="mon-stats">${summary}</div></section>`;
   const start =
     head +
     alerts
@@ -499,6 +512,7 @@ registerActions(
     "mon-detail",
     "mon-devices",
     "mon-refresh",
+    "mon-interval-save",
     "mon-fix",
     "mon-copy",
   ],
@@ -512,6 +526,13 @@ registerActions(
     switch (live) {
       case "mon-refresh":
         return readSection("monitoring", () => sectionReads.monitoring(true));
+      case "mon-interval-save": {
+        const seconds = Number($("#mon-status-interval").value);
+        const response = await api("/api/monitoring/set-interval", { seconds });
+        state.mon = response;
+        toast(response.result?.message || "状态检查间隔已保存。");
+        return render();
+      }
       case "mon-stat":
         state.monFilters.status =
           state.monFilters.status === filter ? "" : filter;

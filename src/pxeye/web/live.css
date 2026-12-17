@@ -2728,6 +2728,9 @@ i[data-health="pending"] {
 }
 .mon-service > span:not(.status) {color: var(--muted); font-size: 12px}
 .mon-service > span:last-child {margin-left: auto}
+.mon-interval {display: flex; align-items: end; gap: 8px; margin-left: auto}
+.mon-interval label {display: grid; gap: 4px; color: var(--muted); font-size: 11px}
+.mon-interval .input {min-width: 100px}
 .mon-stats {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -2761,5 +2764,6 @@ i[data-health="pending"] {
   .mon-stats {grid-template-columns: repeat(2, minmax(0, 1fr))}
   .mon-stat:first-child {grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between}
   .mon-service > span:last-child {margin-left: 0; width: 100%}
+  .mon-interval {margin-left: 0; width: 100%}
   .mon-downloads {align-items: start; flex-direction: column; gap: 12px}
 }

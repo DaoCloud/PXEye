@@ -269,7 +269,9 @@ class HardwareMonitoring:
         port = config.get("port", 9009)
         values = {
             "enabled": config.get("enabled", True) is not False,
-            "status_poll_seconds": config.get("status_poll_seconds", 300),
+            "status_poll_seconds": self.state.get(
+                "status_poll_seconds", config.get("status_poll_seconds", 300)
+            ),
             "namespace": str(namespace),
             "deployment": deployment,
             "service": str(config.get("service") or deployment),
@@ -313,6 +315,7 @@ class HardwareMonitoring:
             value = {}
         value = value if isinstance(value, dict) else {}
         value.setdefault("revision", 0)
+        value.setdefault("status_poll_seconds", 300)
         value.setdefault("endpoints", [])
         value.setdefault("applied", None)
         value.setdefault("baseline", None)
@@ -1051,6 +1054,19 @@ class HardwareMonitoring:
             self._save()
         return self.view()
 
+    def set_interval(self, body):
+        if set(body) != {"seconds"}:
+            raise ValueError("请求字段无效。")
+        seconds = body.get("seconds")
+        if isinstance(seconds, bool) or not isinstance(seconds, int) or not 30 <= seconds <= 3600:
+            raise ValueError("检查间隔必须是 30 到 3600 之间的整数秒。")
+        with self.lock:
+            self.state["status_poll_seconds"] = seconds
+            self._save()
+        return self.view() | {
+            "result": {"status": "applied", "message": "状态检查间隔已保存。"}
+        }
+
     # ---- credentials ----------------------------------------------------------------------
     def credentials(self, body, actor):
         if set(body) - {"name", "username", "password", "delete", "confirmation"}:
@@ -1296,6 +1312,7 @@ class HardwareMonitoring:
         handlers = {
             "preview": lambda: self.preview(body),
             "save": lambda: self.save(body),
+            "set-interval": lambda: self.set_interval(body),
             "credentials": lambda: self.credentials(body, actor),
             "apply": lambda: self.apply(body, actor),
             "disable": lambda: self.disable(body, actor),
