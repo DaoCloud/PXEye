@@ -142,6 +142,30 @@ function equipmentSetSelection(ids) {
   );
   state.planSelection = equipmentSelectedServers().map((d) => d.serial);
 }
+function eqAction(label, action, reason = "", primary = false, extra = "") {
+  const hint = reason
+    ? `disabled title="${esc(reason)}" aria-label="${esc(label + "，" + reason)}"`
+    : "";
+  return button(label, action, primary, extra + " " + hint);
+}
+function eqMenu(label, content, reason = "") {
+  if (reason)
+    return `<span title="${esc(reason)}"><button class="button eq-trigger" disabled aria-label="${esc(label + "，" + reason)}">${esc(label)}</button></span>`;
+  return `<details class="eq-menu" name="equipment-actions"><summary class="button eq-trigger">${esc(label)}</summary><div>${content}</div></details>`;
+}
+observeUI("click", "equipment.js", ({ target }) => {
+  for (const menu of document.querySelectorAll(".eq-menu[open]")) {
+    if (!menu.contains(target) || target.closest("button")) menu.open = false;
+  }
+});
+observeUI("keydown", "equipment.js", (event) => {
+  if (event.key !== "Escape") return;
+  const menu = document.querySelector(".eq-menu[open]");
+  if (menu) {
+    menu.open = false;
+    menu.querySelector("summary").focus();
+  }
+});
 function devicePage() {
   if (state.deviceView === "management-addresses") state.deviceView = "managed";
   const data = state.equipment,
@@ -201,7 +225,28 @@ function devicePage() {
           d.status !== "registered" &&
           !d.address_only,
       );
-  body += `<div class="equipment-batch-bar"><span>已选 ${selected} 台</span><div class="live-tools">${monBatchActions()}${button("导出设备网卡列表", "eq-export-interfaces", false, exportable ? "" : "disabled")}${button("一键匹配", "planning-match", false, matchable ? "" : "disabled")}${button("更新 BMC 地址", "eq-batch-bmc", true, disabled)}${button("更新管理地址", "eq-batch-management", false, disabled)}${button("刷新设备详情", "eq-batch-refresh", false, disabled)}</div></div>`;
+  const needSelection = selected ? "" : "请先勾选设备";
+  const reason = disabled
+    ? needSelection || "已登记设备请通过地址管理修改资料"
+    : "";
+  const more =
+    eqAction(
+      "一键匹配",
+      "planning-match",
+      matchable
+        ? ""
+        : needSelection ||
+            (state.equipmentPlanningMatching
+              ? "正在匹配"
+              : "请选择最多 50 台支持规划匹配的设备"),
+    ) +
+    eqAction("更新管理地址", "eq-batch-management", reason) +
+    eqAction(
+      "导出设备网卡列表",
+      "eq-export-interfaces",
+      exportable ? "" : "请选择 1 至 50 台已有规划的计算服务器",
+    );
+  body += `<div class="equipment-batch-bar"><span>已选 ${selected} 台</span><div class="live-tools">${eqAction("更新 BMC 地址", "eq-batch-bmc", reason, true)}${eqAction("刷新设备详情", "eq-batch-refresh", reason)}${monBatchActions()}${eqMenu("更多操作", more)}</div></div>`;
   const rows = visible.map((d) => {
     const server = d.kind === "server" && !d.address_only,
       native = state.resources?.devices.find((x) => x.serial === d.serial);
@@ -237,7 +282,7 @@ function devicePage() {
             ),
           )}</details>`
         : ""
-    }</td><td>${equipmentManagementAddresses(d)}</td><td>${equipmentBmcAddresses(d, native)}</td><td>${badge(status)}</td><td>${monDeviceCell(d)}</td><td>${esc(d.rack_id || "—")}</td><td><div class="device-row-actions">${button("地址管理", registered ? "eq-registration-edit" : "address-device", false, eqAttr(d.id))}${server ? button("系统配置", registered ? "eq-registration-plan" : "device-edit", false, eqAttr(registered ? d.id : d.legacy_id)) : registered || d.address_only ? "" : button("查看", "eq-detail", false, eqAttr(d.id))}</div></td><td>${equipmentOnline(d)}</td></tr>`;
+    }</td><td>${equipmentManagementAddresses(d)}</td><td>${equipmentBmcAddresses(d, native)}</td><td>${badge(status)}</td><td>${monDeviceCell(d)}</td><td>${esc(d.rack_id || "—")}</td><td><div class="device-row-actions">${button("地址管理", registered ? "eq-registration-edit" : "address-device", false, eqAttr(d.id))}${server ? button("系统配置", registered ? "eq-registration-plan" : "device-edit", false, eqAttr(registered ? d.id : d.legacy_id)) : registered || d.address_only ? "" : button("查看", "eq-detail", false, eqAttr(d.id))}${monRowAction(d)}</div></td><td>${equipmentOnline(d)}</td></tr>`;
   });
   return (
     body +

@@ -4,8 +4,8 @@ language: zh-CN
 title: 设备管理
 description: 设备规划、发现纳管、地址更新及服务器系统配置。
 navigation_group: resources
-updated_at: "2026-11-10"
-product_version: "0.22.14"
+updated_at: "2026-12-17"
+product_version: "0.22.16"
 ---
 
 # 设备管理
@@ -25,6 +25,8 @@ product_version: "0.22.14"
 设备到货规划独立保存。导入后继续按原来的发现、认证及纳管步骤操作，规划不会自动成为纳管设备。网卡地址规划的保存规则见第6节。
 
 设备规划位于最后一个 TAB，可按 SN、IP、MAC 或机柜搜索。
+
+纳管设备工具栏保留 **更新 BMC 地址** 和 **刷新设备详情**。在 **更多操作** 中使用一键匹配、更新管理地址和导出设备网卡列表。只勾选电源框或 NVSwitch 可在 **硬件监控** 菜单批量启停，也可直接使用设备行中的操作。详见[硬件监控](hardware-monitoring.zh-CN.md)。
 
 ## 2. 字段填写
 

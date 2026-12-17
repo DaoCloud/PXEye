@@ -544,6 +544,213 @@
   }
 }
 
+.equipment-batch-bar > span {
+  margin-right: auto;
+  white-space: nowrap;
+}
+.mon-guide {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 16px;
+  margin-top: 20px;
+}
+.mon-guide > div {
+  display: grid;
+  justify-items: start;
+  gap: 9px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.eq-menu {
+  position: relative;
+}
+.eq-menu > summary {
+  cursor: pointer;
+}
+.mon-stat:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.eq-trigger {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+.eq-trigger::-webkit-details-marker {
+  display: none;
+}
+.eq-trigger::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.eq-menu[open] .eq-trigger {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.eq-menu[open] .eq-trigger::after {
+  transform: translateY(2px) rotate(225deg);
+}
+.eq-menu > div {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 12;
+  display: grid;
+  min-width: 172px;
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 20px rgb(23 45 53 / 12%);
+}
+.eq-menu > div .button {
+  justify-content: flex-start;
+  text-align: left;
+  border: none;
+  box-shadow: none;
+  padding: 10px 12px;
+}
+.eq-menu > div .button:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.mon-group {
+  margin-top: 22px;
+}
+.mon-group header,
+.mon-group h2,
+.mon-legend,
+.mon-legend span {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.mon-group header {
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.mon-group h2 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text);
+  font-weight: 600;
+}
+.mon-group .live-table {
+  table-layout: fixed;
+  min-width: 940px;
+}
+.mon-group th:nth-child(1),
+.mon-group th:nth-child(2) {
+  width: 19%;
+}
+.mon-group th:nth-child(3) {
+  width: 12%;
+}
+.mon-group th:nth-child(4) {
+  width: 27%;
+}
+.mon-group th:nth-child(5) {
+  width: 14%;
+}
+.mon-group td {
+  padding-block: 13px;
+}
+.mon-group .link-button,
+.mon-group .live-code,
+.mon-group .live-small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+.mon-legend {
+  gap: 16px;
+  font-size: 12px;
+  color: var(--muted);
+  margin: 18px 0;
+}
+.mon-legend span {
+  gap: 6px;
+}
+.mon-legend span:last-child {
+  margin-left: auto;
+}
+.mon-timeline {
+  display: grid;
+  grid-template-columns: repeat(30, minmax(0, 1fr));
+  gap: 2px;
+  min-width: 162px;
+}
+.mon-timeline i,
+.mon-legend i {
+  display: block;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.mon-legend i {
+  height: 9px;
+  width: 9px;
+}
+i[data-health="ok"] {
+  background: var(--accent);
+}
+i[data-health="failing"] {
+  background: var(--red);
+}
+i[data-health="unknown"] {
+  background: #85939f;
+}
+i[data-health="pending"] {
+  background: var(--blue);
+}
+.mon-none {
+  padding: 12px 18px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 12px;
+}
+.mon-onboard {
+  padding: 26px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  text-align: center;
+}
+.mon-onboard h2 {
+  font-size: 16px;
+  margin: 0;
+}
+.mon-onboard p {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 10px 0 18px;
+}
+@media (max-width: 760px) {
+  .mon-legend span:last-child {
+    margin-left: 0;
+  }
+  .equipment-batch-bar .live-tools {
+    justify-content: flex-start;
+  }
+  .eq-menu > div {
+    right: auto;
+    left: 0;
+    min-width: 146px;
+  }
+}
+
 /* Device and equipment planning share a compact, scrollable editor. */
 .modal.plan-editor .modal-body {
   padding-block: 0;
@@ -2542,7 +2749,7 @@
 .mon-stat[data-state="failing"] strong {color: var(--red)}
 .mon-stat[data-state="pending"] strong {color: var(--blue)}
 .mon-stat[data-state="unknown"] strong {color: var(--muted)}
-.mon-stat:hover {background: var(--bg)}
+.mon-stat:hover:not(:disabled) {background: var(--bg)}
 .mon-stat[aria-pressed="true"] {background: var(--accent-soft); box-shadow: inset 0 -3px var(--accent)}
 .mon-stat:focus-visible {outline: 2px solid var(--accent); outline-offset: -3px}
 .mon-access {margin-top: 20px}

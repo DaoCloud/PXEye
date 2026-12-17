@@ -4,8 +4,8 @@ language: en
 title: Device management
 description: Device plans, discovery, enrollment, address updates and server system configuration.
 navigation_group: resources
-updated_at: "2026-11-10"
-product_version: "0.22.14"
+updated_at: "2026-12-17"
+product_version: "0.22.16"
 ---
 
 # Device management
@@ -25,6 +25,8 @@ Open **Resources → Device management (资源 → 设备管理)** to import arr
 Device arrival plans are stored separately. Continue the existing discovery, authentication and enrollment steps after import; imported plans do not automatically become managed devices. See section 6 for five-column interface plans.
 
 Device plans is the last tab. Search by SN, IP, MAC or rack.
+
+The managed devices toolbar keeps **Update BMC address** and **Refresh device details** visible. Open **More actions** for plan matching, management address updates and NIC export. Select only power shelves or NVSwitch devices to use **Hardware monitoring** in bulk, or use the action on an individual row. See [Hardware monitoring](hardware-monitoring.md).
 
 ## 2. Field values
 

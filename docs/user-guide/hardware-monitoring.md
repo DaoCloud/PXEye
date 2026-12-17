@@ -4,7 +4,7 @@ language: en
 title: Hardware monitoring
 description: Configure power shelf and switch BMC monitoring endpoints and credentials, apply them to NICo hardware-health, and connect Prometheus and Grafana.
 navigation_group: configuration
-updated_at: "2026-12-16"
+updated_at: "2026-12-17"
 product_version: "0.22.16"
 ---
 
@@ -14,7 +14,7 @@ product_version: "0.22.16"
 
 ## 1. Enable monitoring in Managed devices
 
-In **Device management → Managed devices**, select one or more power shelves or NVSwitch devices and choose **Enable monitoring**. Registration and import only save inventory. This workflow excludes compute servers and DPUs.
+In **Device management → Managed devices**, select one or more power shelves or NVSwitch devices and choose **Hardware monitoring → Enable monitoring**. Registration and import only save inventory. This workflow excludes compute servers and DPUs.
 
 ## 2. Check device details
 
@@ -28,6 +28,17 @@ Monitoring reuses the controller address and credentials over HTTPS on port 443.
 4. Disable monitoring from Managed devices. Disabling the last device restores the previous collector configuration. **Deployment history** can restore an earlier device list without restoring old passwords. For legacy unlinked endpoints, history also offers a full return to the original configuration.
 
 PXEye reads the collector directly. Copy the cluster-internal address from **Site settings → Monitoring access** and configure Prometheus separately. Enabling monitoring creates no Service or ServiceMonitor.
+
+### Reading endpoint status
+
+The page groups devices by failed, unknown, pending and normal collection. Select a count to isolate a group and select it again to return to all groups. Each strip covers 15 minutes in 30-second slots. Hover for timestamps or open Details for a list of checks.
+
+- Failed means no usable data after collection or newly observed sensor read failures. Cumulative failures also include earlier issues.
+- Unknown means the collector, configuration or data could not be verified, or no sensor iteration advance was seen for three minutes. Check the configured interval if collection is slow.
+- Pending means waiting for the first or next iteration, even if older samples exist.
+- Normal means PXEye observed an advancing sensor iteration with sensors and samples and no newly observed sensor read failures. This does not certify hardware health.
+
+While endpoints are enabled, PXEye checks the collector every 30 seconds even with the page closed. Timestamps reflect PXEye observations. Recent status stays in memory and starts over on PXEye restart. Empty slots indicate missing observations.
 
 ## 4. Connect Prometheus
 

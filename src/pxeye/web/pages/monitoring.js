@@ -21,13 +21,15 @@ sectionReads.monitorConfig = async () => {
     throw error;
   }
 };
-sectionReads.monitoring = async () => {
+sectionReads.monitoring = async (refresh = false) => {
   await sectionReads.monitorConfig();
   state.monError = "";
   state.monStatus = null;
   if (!state.mon.enabled) return;
   try {
-    state.monStatus = await api("/api/monitoring/status");
+    state.monStatus = await api(
+      "/api/monitoring/status" + (refresh ? "?refresh=1" : ""),
+    );
   } catch (error) {
     state.monError = error.message;
   }
@@ -54,28 +56,44 @@ function monDeviceCell(d) {
       ? badge("已启用", "green")
       : badge("未启用");
 }
+function monBlocked(devices) {
+  if (!state.mon) return "暂时无法读取监控配置";
+  if (!state.mon.enabled) return "站点未开放硬件监控";
+  if (state.monBusy) return "正在下发监控配置";
+  if (state.mon.drift.detected) return "运行配置有变化，请先在硬件监控页核对";
+  if (!devices.length || devices.some((d) => !d.monitoring_id))
+    return "请只勾选电源框或 NVSwitch，地址规划记录不支持监控";
+  if (devices.length > 256) return "一次最多选择 256 台设备";
+  return "";
+}
+function monRowAction(d) {
+  if (!d.monitoring_id) return "";
+  const binding = monBinding(d);
+  return eqAction(
+    !binding ? "启用监控" : binding.stale ? "同步监控" : "停用监控",
+    binding && !binding.stale ? "mon-disable" : "mon-enable",
+    monBlocked([d]),
+    false,
+    eqAttr(d.id),
+  );
+}
 function monBatchActions() {
   const devices = equipmentSelectedDevices();
-  if (
-    !state.mon?.enabled ||
-    !devices.length ||
-    devices.some((d) => !d.monitoring_id)
-  )
-    return "";
   const bound = devices.map(monBinding);
-  const allow = !state.monBusy && !state.mon.drift.detected;
-  return (
-    (bound.some((b) => !b || b.stale)
-      ? button(
-          bound.every(Boolean) ? "同步监控" : "启用监控",
-          "mon-enable",
-          false,
-          allow ? "" : "disabled",
-        )
-      : "") +
-    (bound.every(Boolean)
-      ? button("停用监控", "mon-disable", false, allow ? "" : "disabled")
-      : "")
+  const all = bound.every(Boolean);
+  return eqMenu(
+    "硬件监控",
+    eqAction(
+      all && bound.some((b) => b.stale) ? "同步监控" : "启用监控",
+      "mon-enable",
+      all && !bound.some((b) => b.stale) ? "所选设备均已启用监控" : "",
+    ) +
+      eqAction(
+        "停用监控",
+        "mon-disable",
+        all ? "" : "请只勾选已启用监控的设备",
+      ),
+    monBlocked(devices),
   );
 }
 function monService() {
@@ -101,10 +119,11 @@ function monRows() {
         ...(valid
           ? s
           : {
+              history: s && e.ip === s.ip && e.mac === s.mac ? s.history : [],
               state: "unknown",
               detail:
                 state.monError ||
-                state.mon.drift.reason ||
+                (state.mon.drift.detected && state.mon.drift.reason) ||
                 "暂时无法确认采集状态。",
             }),
       };
@@ -124,11 +143,54 @@ function monConfigBadge(e) {
     ? badge("待核对", "amber")
     : badge("已下发", "green");
 }
+const monHints = {
+  failing: "未读到数据或部分传感器读取失败",
+  unknown: "服务不可用、配置变化或采集轮次未更新",
+  pending: "等待首次采集或下一轮确认",
+  ok: "已观察到采集轮次更新且有传感器数据",
+};
+function monTime(t) {
+  if (!t) return "—";
+  const d = new Date(t * 1000);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toTimeString().slice(0, 8)
+    : when(t).slice(5, 19).replace("T", " ");
+}
+function monTimeline(e) {
+  const end = Math.floor(
+    (state.monStatus?.checked_at || Date.now() / 1000) / 30,
+  );
+  const points = new Map(
+    (e.history || []).map((p) => [Math.floor(p.at / 30), p]),
+  );
+  const bars = Array.from({ length: 30 }, (_, i) => {
+    const p = points.get(end - 29 + i);
+    const title = p
+      ? monTime(p.at) + " " + monStates[p.state][0]
+      : "暂无检查记录";
+    return `<i data-health="${p?.state || "empty"}" title="${esc(title)}"></i>`;
+  }).join("");
+  const history = e.history || [];
+  return `<div class="mon-timeline" role="img" aria-label="近 15 分钟，共 ${history.length} 次检查，${history.filter((p) => p.state === "failing").length} 次异常">${bars}</div>`;
+}
+function monGroup(key, devices) {
+  const [title, color] = monStates[key];
+  const rows = devices.map(
+    (e) => `<tr>
+ <td><button class="link-button" data-live="mon-detail" ${eqAttr(e.id)}>${esc(e.serial)}</button><span class="live-small">${esc(monKinds[e.kind])} · ${esc(e.rack_id || "未分配机柜")}</span></td>
+ <td><span class="live-code">${esc(e.ip)}${e.port === 443 ? "" : ":" + esc(e.port)}</span><span class="live-small">${esc(e.mac)}</span></td>
+ <td>${monConfigBadge(e)}</td>
+ <td>${monTimeline(e)}<span class="live-small mon-reason" title="${esc(e.detail)}">${esc(e.detail)}</span></td>
+ <td>${monTime(e.last_good)}</td>
+ <td>${button("详情", "mon-detail", false, eqAttr(e.id))}</td></tr>`,
+  );
+  return `<section class="mon-group"><header><h2>${badge(title, color)} ${devices.length} 台</h2><span>${monHints[key]}</span></header>${rows.length ? table(["设备 / 机柜", "控制器地址", "下发状态", "近 15 分钟 · 从左到右", "上次确认正常", "操作"], rows) : '<div class="mon-none">当前分组没有匹配的设备</div>'}</section>`;
+}
 function monitoringPage() {
   const m = state.mon;
   const head = heading(
     "硬件监控",
-    "查看电源框和 NVSwitch 的采集状态。",
+    "每 30 秒检查一次采集服务，显示电源框和 NVSwitch 的数据更新情况。",
     button("刷新", "mon-refresh") +
       button("下发记录", "mon-history", false, m ? "" : "disabled") +
       button("管理设备", "mon-devices", true),
@@ -156,6 +218,7 @@ function monitoringPage() {
       ? h.message
       : "",
   ].filter(Boolean);
+  if (!all.length) f.status = "";
   const summary = [
     ["", "监控设备"],
     ["ok", "采集正常"],
@@ -165,10 +228,10 @@ function monitoringPage() {
   ]
     .map(
       ([key, title]) =>
-        `<button type="button" class="mon-stat" data-live="mon-stat" data-state="${key}" aria-pressed="${f.status === key}"><span>${title}</span><strong>${key ? all.filter((e) => e.state === key).length : all.length}</strong></button>`,
+        `<button type="button" class="mon-stat" ${all.length ? "" : "disabled"} data-live="mon-stat" data-state="${key}" aria-pressed="${f.status === key}"><span>${title}</span><strong>${key ? all.filter((e) => e.state === key).length : all.length}</strong></button>`,
     )
     .join("");
-  const bar = `<section class="mon-overview"><div class="mon-service"><strong>采集服务</strong>${monService()}<span>就绪副本 ${h?.ready_replicas ?? "—"}</span><span>最近检查 ${when(state.monStatus?.checked_at)}</span></div><div class="mon-stats">${summary}</div></section>`;
+  const bar = `<section class="mon-overview"><div class="mon-service"><strong>采集服务</strong>${monService()}<span>就绪副本 ${h?.ready_replicas ?? "—"}</span><span>最近检查 ${monTime(state.monStatus?.checked_at)}</span></div><div class="mon-stats">${summary}</div></section>`;
   const start =
     head +
     alerts
@@ -178,7 +241,15 @@ function monitoringPage() {
   if (!all.length)
     return (
       start +
-      '<div class="live-empty">暂无监控设备。请在纳管设备列表选择电源框或 NVSwitch，点击「启用监控」。</div>'
+      `<section class="mon-onboard"><h2>还没有启用监控的设备</h2>
+      <p>在纳管设备中选择电源框或 NVSwitch，核对控制器地址、MAC、序列号和凭据，再启用监控。</p>
+      ${button("前往纳管设备", "mon-devices", true)}</section>` +
+      `<div class="mon-guide">${Object.entries(monStates)
+        .map(
+          ([key, [label, color]]) =>
+            `<div>${badge(label, color)}<span>${monHints[key]}</span></div>`,
+        )
+        .join("")}</div>`
     );
   const racks = [...new Set(all.map((e) => e.rack_id).filter(Boolean))].sort();
   const filters =
@@ -197,37 +268,32 @@ function monitoringPage() {
     ) +
     inputField("mon-query", "搜索序列号、IP 或 MAC", f.query) +
     "</div>";
-  const rows = all
-    .filter(
-      (e) =>
-        (!f.status || e.state === f.status) &&
-        (!f.rack || e.rack_id === f.rack) &&
-        (!f.kind || e.kind === f.kind) &&
-        [e.ip, e.serial, e.mac]
-          .join(" ")
-          .toLowerCase()
-          .includes(f.query.trim().toLowerCase()),
-    )
-    .map(
-      (e) =>
-        `<tr><td><button class="link-button" data-live="mon-detail" data-id="${esc(e.id)}">${esc(e.serial)}</button></td><td>${esc(monKinds[e.kind])}</td><td>${esc(e.rack_id || "—")}</td><td>${esc(e.ip)}${e.port === 443 ? "" : ":" + esc(e.port)}</td><td>${monConfigBadge(e)}</td><td>${badge(...monStates[e.state])}</td><td>${e.metric_samples ?? "—"}</td><td>${button("详情", "mon-detail", false, eqAttr(e.id))}</td></tr>`,
-    );
+  const visible = all.filter(
+    (e) =>
+      (!f.status || e.state === f.status) &&
+      (!f.rack || e.rack_id === f.rack) &&
+      (!f.kind || e.kind === f.kind) &&
+      [e.ip, e.serial, e.mac]
+        .join(" ")
+        .toLowerCase()
+        .includes(f.query.trim().toLowerCase()),
+  );
+  const keys = f.status ? [f.status] : Object.keys(monStates);
+  const legend = Object.entries(monStates)
+    .map(([k, [label]]) => `<span><i data-health="${k}"></i>${label}</span>`)
+    .join("");
   return (
     start +
     filters +
-    table(
-      [
-        "设备序列号",
-        "类型",
-        "机柜",
-        "控制器地址",
-        "配置",
-        "采集状态",
-        "指标样本",
-        "操作",
-      ],
-      rows,
-    )
+    `<div class="mon-legend">${legend}<span><i data-health="empty"></i>无记录</span><span>每格 30 秒，检查时间以 PXEye 为准</span></div>` +
+    keys
+      .map((key) =>
+        monGroup(
+          key,
+          visible.filter((e) => e.state === key),
+        ),
+      )
+      .join("")
   );
 }
 function monitoringSitePanel() {
@@ -277,8 +343,19 @@ function monDetail(id) {
       ["采集状态", badge(...monStates[e.state])],
       ["指标样本数", e.metric_samples ?? "—"],
       ["累计采集失败", e.failures ?? "—"],
+      ["上次确认正常", when(e.last_good)],
       ["最近检查", when(state.monStatus?.checked_at)],
-    ]) + `<div class="live-note">${esc(e.detail)}</div>`,
+    ]) +
+      `<div class="live-note">${esc(e.detail)}</div><h3>近 15 分钟检查记录</h3>${monTimeline(e)}<p class="live-small">仅记录 PXEye 观察到的状态。采集服务未提供单次读数的准确时间。</p>` +
+      table(
+        ["检查时间", "采集状态"],
+        [...(e.history || [])]
+          .reverse()
+          .map(
+            (p) =>
+              `<tr><td>${monTime(p.at)}</td><td>${badge(...monStates[p.state])}</td></tr>`,
+          ),
+      ),
     button("关闭", "close") +
       button("前往设备管理", "mon-devices", true, eqAttr(e.id)),
   );
@@ -311,8 +388,12 @@ function monHistory() {
 const monImpact = "配置变化可能滚动重启采集服务，短暂中断采集。不会重启设备。";
 const monFirst =
   "首次启用会将采集来源切换为本页管理的设备，关闭原生 API 发现、健康上报、日志和漏液采集。如有其他业务依赖，请取消操作。";
-async function monPreview(mode) {
-  const devices = equipmentSelectedDevices();
+async function monPreview(mode, id) {
+  const devices = id
+    ? state.equipment.devices.filter((d) => d.id === id)
+    : equipmentSelectedDevices();
+  const reason = monBlocked(devices);
+  if (reason) return toast(reason);
   const request = {
     devices: devices.map((d) => d.id),
     expected_revision: state.mon.revision,
@@ -324,7 +405,7 @@ async function monPreview(mode) {
       : devices.every((d) => monBinding(d))
         ? "同步"
         : "启用";
-  const w = { resource: "mon-preview", request };
+  const w = { resource: "mon-preview", request, single: !!id };
   state.wizard = w;
   modal(
     action + "硬件监控",
@@ -385,7 +466,7 @@ async function monSubmit() {
       );
       if (state.wizard === w) close();
       toast(response.result.message);
-      equipmentSetSelection([]);
+      if (w.request.mode && !w.single) equipmentSetSelection([]);
     });
   } finally {
     state.monBusy = false;
@@ -417,9 +498,10 @@ registerActions(
     } = event.target.closest("[data-live]").dataset;
     switch (live) {
       case "mon-refresh":
-        return refreshPage();
+        return readSection("monitoring", () => sectionReads.monitoring(true));
       case "mon-stat":
-        state.monFilters.status = filter;
+        state.monFilters.status =
+          state.monFilters.status === filter ? "" : filter;
         return render();
       case "mon-history":
         return monHistory();
@@ -438,7 +520,7 @@ registerActions(
       }
       case "mon-enable":
       case "mon-disable":
-        return monPreview(live.slice(4));
+        return monPreview(live.slice(4), id);
       case "mon-fix": {
         const d = state.equipment.devices.find((x) => x.id === id);
         if (!d) return toast("设备已变化，请刷新。");

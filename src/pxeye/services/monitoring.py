@@ -19,6 +19,7 @@ import copy
 import hashlib
 import ipaddress
 import json
+import logging
 import re
 import secrets
 import threading
@@ -251,6 +252,9 @@ class HardwareMonitoring:
         self.wait_seconds = 90
         self.poll_seconds = 3
         self.state = self._load()
+        self.status_lock = threading.Lock()
+        self.observations = {}
+        self.last_sample = None
         self.preview_key = secrets.token_bytes(32)
 
     # ---- configuration and local state ----------------------------------------------------
@@ -664,10 +668,44 @@ class HardwareMonitoring:
             raise ValueError("响应过大")
         return data.decode("utf-8", "replace")
 
-    def status(self):
+    def start_sampler(self):
+        def sample():
+            while True:
+                started = time.monotonic()
+                try:
+                    if (self.state.get("applied") or {}).get("endpoints") and self.settings()[
+                        "enabled"
+                    ]:
+                        self.status(scheduled=True)
+                    else:
+                        with self.status_lock:
+                            self.observations.clear()
+                            self.last_sample = None
+                except Exception:
+                    logging.exception("Hardware monitoring status check failed")
+                time.sleep(max(1, 30 - (time.monotonic() - started)))
+
+        threading.Thread(target=sample, daemon=True, name="pxeye-health-status").start()
+
+    def status(self, *, scheduled=False, refresh=False):
+        with self.status_lock:
+            revision = (
+                self.state["revision"],
+                (self.state.get("applied") or {}).get("deployed_revision"),
+            )
+            if self.last_sample and not refresh:
+                version, taken, result = self.last_sample
+                if version == revision and time.monotonic() - taken < (5 if scheduled else 25):
+                    return result
+            result = self._sample()
+            self.last_sample = revision, time.monotonic(), result
+            return result
+
+    def _sample(self):
         values = self._require_enabled()
+        applied = self.state.get("applied") or {}
+        deployment = None
         base = "http://%s.%s.svc:%d" % (values["service"], values["namespace"], values["port"])
-        checked = time.time()
         ready, message = None, ""
         try:
             deployment = self.cluster.get("deployments", values["deployment"], values["namespace"])
@@ -691,7 +729,16 @@ class HardwareMonitoring:
                 message = (
                     message + " " if message else ""
                 ) + "无法读取 /telemetry，未能核对采集样本。"
-        applied = self.state.get("applied") or {}
+        if applied is not self.state.get("applied") and applied:
+            raise MonitoringConflict("监控配置刚刚更新，请刷新。")
+        if deployment and applied.get("env_hash"):
+            from pxeye.services.monitoring_devices import guard
+
+            try:
+                guard(self, values, deployment)
+            except ValueError:
+                message = "运行配置与下发记录不一致。"
+                reachable = False
         rows, summary = self._classify(
             applied.get("endpoints") or [],
             applied.get("endpoints") or [],
@@ -699,6 +746,23 @@ class HardwareMonitoring:
             telemetry,
             reachable and telemetry is not None and bool(ready),
         )
+        checked = time.time()
+        current = {}
+        for endpoint, row in zip(applied.get("endpoints") or [], rows):
+            key = (
+                row["id"],
+                row["ip"],
+                row["mac"],
+                endpoint["port"],
+                endpoint["serial"],
+            )
+            observation = self.observations.get(key, {})
+            version = applied.get("deployed_revision")
+            if observation.get("revision") != version:
+                observation = {"history": observation.get("history", []), "revision": version}
+            self._observe(row, observation, checked)
+            current[key] = observation
+        self.observations = current
         if reachable and not message:
             message = summary
         return {
@@ -710,6 +774,48 @@ class HardwareMonitoring:
             },
             "endpoints": rows,
         }
+
+    @staticmethod
+    def _observe(row, obs, now):
+        """Keep bounded state only. A successful scrape alone cannot date a BMC reading."""
+        runs = row.pop("sensor_runs")
+        previous = obs.get("runs")
+        failures = row.pop("sensor_failures")
+        sensed = row.pop("sensed")
+        if row["state"] == "ok" and not sensed:
+            row.update(state="pending", detail="已有遥测样本，等待传感器采集。")
+        if row["state"] != "unknown":
+            if previous is None or runs < previous or failures < obs.get("failures", 0):
+                obs.update(start=now, last_good=None, last_run=None, partial=False)
+            elif runs > previous:
+                obs["last_run"] = now
+                obs["partial"] = failures > obs["failures"]
+                if row["state"] == "ok" and not obs["partial"]:
+                    obs["last_good"] = now
+            obs.update(runs=runs, failures=failures)
+            if row["state"] in ("ok", "pending"):
+                if now - (obs.get("last_run") or obs["start"]) >= 180:
+                    row.update(
+                        state="unknown",
+                        detail="连续 3 分钟未观察到传感器采集轮次增加，请核对采集周期和服务日志。",
+                    )
+                elif obs.get("partial") and row["state"] == "ok":
+                    row.update(
+                        state="failing", detail="最近检查发现传感器读取失败，部分数据可能缺失。"
+                    )
+                elif row["state"] == "ok" and not obs.get("last_good"):
+                    row.update(
+                        state="pending", detail="已有指标样本，等待下一轮传感器采集确认数据更新。"
+                    )
+        history = obs.setdefault("history", [])
+        # Manual refreshes and multiple viewers share a single observation per interval.
+        while history and int(now // 30) <= history[-1]["at"] // 30:
+            history.pop()
+        history.append({"at": int(now), "state": row["state"]})
+        while history and history[0]["at"] // 30 <= int(now // 30) - 30:
+            history.pop(0)
+        del history[:-30]
+        row.update(history=copy.deepcopy(history), last_good=obs.get("last_good"))
 
     @staticmethod
     def _classify(draft, applied, metrics, telemetry, reachable):
@@ -724,6 +830,7 @@ class HardwareMonitoring:
         a timeout look the same, so a silent endpoint is reported as ``failing`` only.
         """
         samples, iterations, failures, active = {}, {}, {}, None
+        sensor_runs, sensor_failures = {}, {}
         # Telemetry keeps the last readings after a failed pass; the sensor collector's
         # ``monitored_entities`` drops to 0 when its latest pass read nothing.
         sensed = {}
@@ -747,6 +854,18 @@ class HardwareMonitoring:
             ):
                 for key in keys(labels):
                     sensed[key] = sensed.get(key, 0) + value
+            if (
+                name.endswith("_collector_iteration_seconds_count")
+                and labels.get("collector_type") == "sensor_collector"
+            ):
+                for key in keys(labels):
+                    sensor_runs[key] = sensor_runs.get(key, 0) + value
+            if (
+                name.endswith("_collector_fetch_failures_total")
+                and labels.get("collector_type") == "sensor_collector"
+            ):
+                for key in keys(labels):
+                    sensor_failures[key] = sensor_failures.get(key, 0) + value
             for suffix, table in (
                 ("_collector_iteration_seconds_count", iterations),
                 ("_collector_fetch_failures_total", failures),
@@ -768,15 +887,18 @@ class HardwareMonitoring:
             )
             row = {"id": item["id"], "ip": item["ip"], "mac": item["mac"], "metric_samples": count}
             row["failures"] = bad
+            row["sensed"] = any(sensed.get(key, 0) > 0 for key in keyset)
+            row["sensor_failures"] = sum(sensor_failures.get(key, 0) for key in keyset)
+            row["sensor_runs"] = sum(sensor_runs.get(key, 0) for key in keyset)
             if not reachable:
                 row.update(
                     state="unknown", detail="未能确认采集服务就绪或读取指标，无法判断采集状态。"
                 )
             elif (item["mac"], item["ip"]) not in deployed:
                 row.update(state="pending", detail="该端点尚未下发到集群；请先预览并应用。")
-            elif count > 0 and stale:
+            elif count > 0 and stale and row["sensor_runs"] > 0:
                 detail = (
-                    "最近一轮采集没有读到任何传感器，当前 %d 个样本是上次成功采集的残留" % count
+                    "最近一轮未读到传感器数据，已有 %d 个样本无法证明数据仍在更新" % count
                 )
                 if bad:
                     detail += "，累计 %d 次采集失败" % bad
@@ -787,7 +909,7 @@ class HardwareMonitoring:
                 if bad:
                     detail += "累计 %d 次部分采集失败（可能是个别传感器不可读）。" % bad
                 row.update(state="ok", detail=detail)
-            elif runs > 0:
+            elif row["sensor_runs"] > 0 or bad > 0:
                 detail = "采集器已运行 %d 次，但没有任何遥测样本" % runs
                 if bad:
                     detail += "，累计 %d 次采集失败" % bad

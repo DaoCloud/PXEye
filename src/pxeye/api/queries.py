@@ -53,7 +53,8 @@ class QueryRoutes:
             if path == "/api/monitoring":
                 return self.respond(200, self.app.monitoring.view())
             if path == "/api/monitoring/status":
-                return self.respond(200, self.app.monitoring.status())
+                refresh = parse_qs(urlsplit(self.path).query).get("refresh") == ["1"]
+                return self.respond(200, self.app.monitoring.status(refresh=refresh))
             if path == "/api/local-inventory":
                 # HTTP-mode device registration does not need NICo Core; it refuses in NICo mode.
                 return self.respond(200, self.app.local_registry.view())
