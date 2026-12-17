@@ -639,12 +639,13 @@ const registrationTemplate = "/api/equipment/registration-template";
 const registrationNote =
   '<div class="live-note">保存和导入仅登记资料，不连接设备、不下发地址、不启动装机。</div>';
 
-function registrationDialog(d) {
-  const r = d?.registration || {};
+function registrationDialog(d, initial = {}) {
+  const r = d?.registration || initial;
+  const discoveryRegistration = Boolean(d?.discovery_registration);
   state.wizard = { resource: "registration", registration: r };
   modal(
-    d ? "地址管理" : "新增设备",
-    d ? "修改登记信息" : "带 * 为必填项",
+    d && !discoveryRegistration ? "地址管理" : "新增设备",
+    d && !discoveryRegistration ? "修改登记信息" : "带 * 为必填项",
     '<div class="live-editor-grid">' +
       selectField(
         "eq-kind",
@@ -697,7 +698,7 @@ function registrationDialog(d) {
     button("取消", "close") + button("保存", "eq-register", true),
   );
   const kind = $("#eq-kind");
-  kind.disabled = Boolean(d);
+  kind.disabled = Boolean(d) && !discoveryRegistration;
   const update = () => {
     $("#eq-management").closest("label").hidden = kind.value !== "server";
     const supported = ["switch", "power_shelf"].includes(kind.value);
@@ -1125,6 +1126,19 @@ async function equipmentPinPreview(id) {
 function equipmentIdentify(id) {
   const row = state.equipment?.endpoints.find((a) => a.interface_id === id);
   if (!row) throw Error("端点已变化，请刷新设备页。");
+  if (["switch", "power_shelf"].includes(row.kind)) {
+    return registrationDialog(
+      { discovery_registration: true },
+      {
+        kind: row.kind,
+        serial: "",
+        bmc_ip: equipmentDiscoveryAddresses(row)[0],
+        bmc_mac: row.mac_address,
+        rack_id: "",
+        credential_present: false,
+      },
+    );
+  }
   state.wizard = { resource: "eq-identify", endpoint: row };
   modal(
     "获取设备信息",
