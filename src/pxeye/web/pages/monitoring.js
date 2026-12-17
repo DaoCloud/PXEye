@@ -80,20 +80,21 @@ function monRowAction(d) {
 function monBatchActions() {
   const devices = equipmentSelectedDevices();
   const bound = devices.map(monBinding);
-  const all = bound.every(Boolean);
+  const all = bound.length > 0 && bound.every(Boolean);
+  const blocked = monBlocked(devices);
   return eqMenu(
     "硬件监控",
     eqAction(
       all && bound.some((b) => b.stale) ? "同步监控" : "启用监控",
       "mon-enable",
-      all && !bound.some((b) => b.stale) ? "所选设备均已启用监控" : "",
+      blocked ||
+        (all && !bound.some((b) => b.stale) ? "所选设备均已启用监控" : ""),
     ) +
       eqAction(
         "停用监控",
         "mon-disable",
-        all ? "" : "请只勾选已启用监控的设备",
+        blocked || (all ? "" : "请只勾选已启用监控的设备"),
       ),
-    monBlocked(devices),
   );
 }
 function monService() {
