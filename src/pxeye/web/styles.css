@@ -211,6 +211,8 @@ small {
   border-radius: 6px;
   color: #64717e;
   font-size: 13px;
+  font-family: inherit;
+  font-weight: 400;
 }
 .nav-item:hover {
   background: #e9edf0;
@@ -218,6 +220,7 @@ small {
 .nav-item.active {
   color: var(--accent);
   background: #e1eeea;
+  font-weight: 400;
 }
 .nav-item .nav-count {
   margin-left: auto;
