@@ -218,7 +218,6 @@ small {
 .nav-item.active {
   color: var(--accent);
   background: #e1eeea;
-  font-weight: 600;
 }
 .nav-item .nav-count {
   margin-left: auto;
