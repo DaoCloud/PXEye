@@ -253,6 +253,7 @@ class HardwareMonitoring:
         self.poll_seconds = 3
         self.state = self._load()
         self.status_lock = threading.Lock()
+        self.sampler_wakeup = threading.Event()
         self.observations = {}
         self.last_sample = None
         self.preview_key = secrets.token_bytes(32)
@@ -315,7 +316,6 @@ class HardwareMonitoring:
             value = {}
         value = value if isinstance(value, dict) else {}
         value.setdefault("revision", 0)
-        value.setdefault("status_poll_seconds", 300)
         value.setdefault("endpoints", [])
         value.setdefault("applied", None)
         value.setdefault("baseline", None)
@@ -325,6 +325,7 @@ class HardwareMonitoring:
     def _save(self):
         atomic_json(self.path, self.state)
         self.path.chmod(0o600)
+        self.sampler_wakeup.set()
 
     def _check_revision(self, expected):
         if isinstance(expected, bool) or not isinstance(expected, int):
@@ -682,38 +683,38 @@ class HardwareMonitoring:
     def start_sampler(self):
         def sample():
             while True:
-                started = time.monotonic()
+                self.sampler_wakeup.clear()
+                delay = 300
                 try:
-                    if (self.state.get("applied") or {}).get("endpoints") and self.settings()[
-                        "enabled"
-                    ]:
-                        self.status(scheduled=True)
+                    settings = self.settings()
+                    delay = settings["status_poll_seconds"]
+                    if (self.state.get("applied") or {}).get("endpoints") and settings["enabled"]:
+                        self.status()
+                        with self.status_lock:
+                            delay -= time.monotonic() - self.last_sample[1]
                     else:
                         with self.status_lock:
                             self.observations.clear()
                             self.last_sample = None
                 except Exception:
                     logging.exception("Hardware monitoring status check failed")
-                try:
-                    interval = self.settings()["status_poll_seconds"]
-                except (KeyError, ValueError):
-                    interval = 300
-                time.sleep(max(1, interval - (time.monotonic() - started)))
+                self.sampler_wakeup.wait(max(1, delay))
 
         threading.Thread(target=sample, daemon=True, name="pxeye-health-status").start()
 
-    def status(self, *, scheduled=False, refresh=False):
+    def status(self, *, refresh=False):
         with self.status_lock:
+            now = time.monotonic()
             revision = (
                 self.state["revision"],
                 (self.state.get("applied") or {}).get("deployed_revision"),
             )
             if self.last_sample and not refresh:
                 version, taken, result = self.last_sample
-                if version == revision and time.monotonic() - taken < (5 if scheduled else 25):
+                if version == revision and now - taken < self.settings()["status_poll_seconds"]:
                     return result
             result = self._sample()
-            self.last_sample = revision, time.monotonic(), result
+            self.last_sample = revision, now, result
             return result
 
     def _sample(self):

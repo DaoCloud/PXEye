@@ -28,15 +28,13 @@ sectionReads.monitorConfig = async () => {
     throw error;
   }
 };
-sectionReads.monitoring = async (refresh = false) => {
+sectionReads.monitoring = async () => {
   await sectionReads.monitorConfig();
   state.monError = "";
   state.monStatus = null;
   if (!state.mon.enabled) return;
   try {
-    state.monStatus = await api(
-      "/api/monitoring/status" + (refresh ? "?refresh=1" : ""),
-    );
+    state.monStatus = await api("/api/monitoring/status");
   } catch (error) {
     state.monError = error.message;
   }
@@ -203,9 +201,8 @@ function monitoringPage() {
       : `${statusInterval} 秒`;
   const head = heading(
     "硬件监控",
-    `每 ${statusIntervalLabel} 读取一次采集服务状态，显示电源框和 NVSwitch 的数据更新情况。`,
-    button("刷新", "mon-refresh") +
-      button("监控接入", "mon-access", false, m?.enabled ? "" : "disabled") +
+    "查看电源框和 NVSwitch 的采集状态与近期检查记录。",
+    button("监控设置", "mon-access", false, m?.enabled ? "" : "disabled") +
       button("下发记录", "mon-history", false, m ? "" : "disabled") +
       button("管理设备", "mon-devices", true),
   );
@@ -245,13 +242,7 @@ function monitoringPage() {
         `<button type="button" class="mon-stat" ${all.length ? "" : "disabled"} data-live="mon-stat" data-state="${key}" aria-pressed="${f.status === key}"><span>${title}</span><strong>${key ? all.filter((e) => e.state === key).length : all.length}</strong></button>`,
     )
     .join("");
-  const interval = selectField(
-    "mon-status-interval",
-    "状态检查间隔",
-    monIntervals,
-    String(statusInterval),
-  );
-  const bar = `<section class="mon-overview"><div class="mon-service"><strong>采集服务</strong>${monService()}<span>就绪副本 ${h?.ready_replicas ?? "—"}</span><span>最近检查 ${monTime(state.monStatus?.checked_at)}</span><div class="mon-interval">${interval}${button("保存", "mon-interval-save", true)}</div></div><div class="mon-stats">${summary}</div></section>`;
+  const bar = `<section class="mon-overview"><div class="mon-service"><strong>采集服务</strong>${monService()}<span>就绪副本 ${h?.ready_replicas ?? "—"}</span><span>检查间隔 ${statusIntervalLabel}</span><span>最近检查 ${monTime(state.monStatus?.checked_at)}</span></div><div class="mon-stats">${summary}</div></section>`;
   const start =
     head +
     alerts
@@ -344,11 +335,21 @@ function monAccess() {
       return `<div class="mon-download"><strong>${label}</strong>${links || "<span>暂无可下载的看板</span>"}</div>`;
     })
     .join("");
-  state.wizard = { resource: "mon-access" };
+  const current = String(state.mon.status_poll_seconds ?? 300);
+  const options = monIntervals.some(([value]) => value === current)
+    ? monIntervals
+    : [...monIntervals, [current, current + " 秒"]];
+  state.wizard = { resource: "mon-access", current };
   modal(
-    "监控接入",
-    "将硬件指标接入 Prometheus 和 Grafana",
+    "监控设置",
+    "状态检查与外部监控接入",
     `<section class="mon-access">
+      <h3>状态检查</h3>
+      <p>仅调整 PXEye 读取采集服务状态的频率，不影响 NICo 采集 BMC 数据的周期。</p>
+      <div class="mon-interval">${selectField("mon-status-interval", "检查间隔", options, current)}
+      <div id="mon-save-wrap" hidden>${button("保存", "mon-interval-save", true)}</div></div>
+    </section>
+    <section class="mon-access">
       <h3>Prometheus 抓取地址</h3>
       <p>仅限集群内访问。请在 Prometheus 中配置抓取任务。</p>
       <div class="mon-url"><code id="mon-url">${esc(url)}</code>${button("复制地址", "mon-copy")}</div>
@@ -529,7 +530,6 @@ registerActions(
     "mon-stat",
     "mon-detail",
     "mon-devices",
-    "mon-refresh",
     "mon-interval-save",
     "mon-fix",
     "mon-access",
@@ -543,14 +543,29 @@ registerActions(
       state: filter,
     } = event.target.closest("[data-live]").dataset;
     switch (live) {
-      case "mon-refresh":
-        return readSection("monitoring", () => sectionReads.monitoring(true));
       case "mon-interval-save": {
-        const seconds = Number($("#mon-status-interval").value);
-        const response = await api("/api/monitoring/set-interval", { seconds });
-        state.mon = response;
-        toast(response.result?.message || "状态检查间隔已保存。");
-        return render();
+        const w = state.wizard,
+          input = $("#mon-status-interval");
+        const save = event.target.closest("button");
+        if (input.disabled || input.value === w.current) return;
+        input.disabled = save.disabled = true;
+        try {
+          const response = await api("/api/monitoring/set-interval", {
+            seconds: Number(input.value),
+          });
+          state.mon = response;
+          if (state.wizard === w) {
+            w.current = String(response.status_poll_seconds);
+            $("#mon-save-wrap").hidden = true;
+          }
+          toast("检查间隔已保存");
+          render();
+        } catch (error) {
+          toast(error.message);
+        } finally {
+          input.disabled = save.disabled = false;
+        }
+        return;
       }
       case "mon-stat":
         state.monFilters.status =
@@ -626,6 +641,9 @@ registerActions(
   },
 );
 observeUI("change", "monitoring.js", ({ target }) => {
+  if (target.id === "mon-status-interval") {
+    $("#mon-save-wrap").hidden = target.value === state.wizard.current;
+  }
   if (["mon-rack", "mon-kind"].includes(target.id)) {
     state.monFilters[target.id.slice(4)] = target.value;
     render();

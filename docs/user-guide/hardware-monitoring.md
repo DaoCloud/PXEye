@@ -27,18 +27,18 @@ Monitoring reuses the controller address and credentials over HTTPS on port 443.
 3. In **Configuration → Hardware monitoring**, select a count to filter the table. Open details for sample and failure counts. Applying configuration does not verify collection. For failures, check credentials and management connectivity. For unknown status, check service readiness and metric endpoints.
 4. Disable monitoring from Managed devices. Disabling the last device restores the previous collector configuration. **Deployment history** can restore an earlier device list without restoring old passwords. For legacy unlinked endpoints, history also offers a full return to the original configuration.
 
-PXEye reads the collector directly. Copy the cluster-internal address from **Hardware monitoring → Monitoring access** and configure Prometheus separately. Enabling monitoring creates no Service or ServiceMonitor.
+PXEye reads the collector directly. Copy the cluster-internal address from **Hardware monitoring → Monitoring settings** and configure Prometheus separately. Enabling monitoring creates no Service or ServiceMonitor.
 
 ### Reading endpoint status
 
-The page groups devices by failed, unknown, pending and normal collection. Select a count to isolate a group and select it again to return to all groups. Each strip covers 15 minutes in 30-second slots. Hover for timestamps or open Details for a list of checks.
+The page groups devices by pending, normal, failed and unknown collection. Select a count to isolate a group and select it again to return to all groups. Each strip covers 15 minutes in 30-second slots. Hover for timestamps or open Details for a list of checks.
 
 - Failed means no usable data after collection or newly observed sensor read failures. Cumulative failures also include earlier issues.
 - Unknown means the collector, configuration or data could not be verified, or no sensor iteration advance was seen for three minutes. Check the configured interval if collection is slow.
 - Pending means waiting for the first or next iteration, even if older samples exist.
 - Normal means PXEye observed an advancing sensor iteration with sensors and samples and no newly observed sensor read failures. This does not certify hardware health.
 
-While endpoints are enabled, PXEye checks the collector every 30 seconds even with the page closed. Timestamps reflect PXEye observations. Recent status stays in memory and starts over on PXEye restart. Empty slots indicate missing observations.
+In **Hardware monitoring → Monitoring settings → Status checks**, choose a different interval and select **Save**. PXEye checks enabled endpoints every five minutes by default, even with the page closed. This does not change NICo’s BMC collection interval. Recent observations are held in memory and reset on PXEye restart.
 
 ## 4. Connect Prometheus
 
@@ -77,7 +77,7 @@ scrape_configs:
 
 ## 5. Grafana dashboards
 
-Download the dashboard JSON from **Hardware monitoring → Monitoring access** (power shelf and switch BMC, each in English and Chinese). In Grafana choose **Dashboards → New → Import**, upload the file and select your Prometheus data source when asked. Dashboard filters use the `rack_id` and `endpoint_ip` labels.
+Download the dashboard JSON from **Hardware monitoring → Monitoring settings** (power shelf and switch BMC, each in English and Chinese). In Grafana choose **Dashboards → New → Import**, upload the file and select your Prometheus data source when asked. Dashboard filters use the `rack_id` and `endpoint_ip` labels.
 
 ## 6. Metric dictionary
 
