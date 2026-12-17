@@ -205,6 +205,7 @@ function monitoringPage() {
     "硬件监控",
     `每 ${statusIntervalLabel} 读取一次采集服务状态，显示电源框和 NVSwitch 的数据更新情况。`,
     button("刷新", "mon-refresh") +
+      button("监控接入", "mon-access", false, m?.enabled ? "" : "disabled") +
       button("下发记录", "mon-history", false, m ? "" : "disabled") +
       button("管理设备", "mon-devices", true),
   );
@@ -322,28 +323,45 @@ function monitoringPage() {
       : '<div class="mon-none">当前筛选没有设备</div>')
   );
 }
-function monitoringSitePanel() {
-  const m = state.mon;
-  if (!m)
-    return (
-      '<div class="live-note">' +
-      esc(state.readErrors.monitoring || "正在读取硬件监控接入信息…") +
-      "</div>"
-    );
-  const t = m.target,
-    url = `http://${t.service}.${t.namespace}.svc:${t.port}/telemetry`;
-  const dashboards = ["power-shelf", "switch-bmc"]
-    .map((kind, i) => {
-      const files = m.dashboards.filter((d) =>
-        d.name.startsWith("pxeye-" + kind),
-      );
-      return `<div class="mon-download"><strong>${i ? "NVSwitch" : "电源框"}</strong>${files.map((d) => `<a class="link-button" href="${esc(d.url)}" download>${d.language === "zh" ? "中文" : "英文"} JSON</a>`).join("") || "暂无文件"}</div>`;
+function monAccess() {
+  const { target, dashboards } = state.mon;
+  const url = `http://${target.service}.${target.namespace}.svc:${target.port}/telemetry`;
+  const downloads = [
+    ["power-shelf", "电源框"],
+    ["switch-bmc", "NVSwitch"],
+  ]
+    .map(([kind, label]) => {
+      const links = dashboards
+        .filter((d) => d.name.startsWith("pxeye-" + kind))
+        .sort(
+          (a, b) => Number(b.language === "zh") - Number(a.language === "zh"),
+        )
+        .map((d) => {
+          const lang = d.language === "zh" ? "中文" : "English";
+          return `<a href="${esc(d.url)}" download aria-label="下载${label}看板（${lang} JSON）">${lang} JSON</a>`;
+        })
+        .join("");
+      return `<div class="mon-download"><strong>${label}</strong>${links || "<span>暂无可下载的看板</span>"}</div>`;
     })
     .join("");
-  return `<section class="site-panel mon-access"><header class="site-panel-header"><div><span class="site-eyebrow">硬件监控</span><h2>监控接入</h2></div>${monService()}</header>
-  <div class="mon-url"><strong>Prometheus 抓取地址</strong><code id="mon-url">${esc(url)}</code>${button("复制", "mon-copy")}</div>
-  <p class="site-panel-note">仅限集群内访问。请自行配置 Prometheus 抓取，并将对应的看板文件导入 Grafana。</p>
-  <div class="mon-downloads"><strong>Grafana 看板</strong>${dashboards}</div></section>`;
+  state.wizard = { resource: "mon-access" };
+  modal(
+    "监控接入",
+    "将硬件指标接入 Prometheus 和 Grafana",
+    `<section class="mon-access">
+      <h3>Prometheus 抓取地址</h3>
+      <p>仅限集群内访问。请在 Prometheus 中配置抓取任务。</p>
+      <div class="mon-url"><code id="mon-url">${esc(url)}</code>${button("复制地址", "mon-copy")}</div>
+    </section>
+    <section class="mon-access">
+      <h3>Grafana 看板</h3>
+      <p>按设备类型下载 JSON，在 Grafana 中导入并选择对应的 Prometheus 数据源。</p>
+      ${downloads}
+    </section>`,
+    button("关闭", "close"),
+  );
+  $(".overlay-backdrop").classList.add("drawer-backdrop");
+  $(".modal").classList.replace("wide", "drawer");
 }
 function monDetail(id) {
   const e = monRows().find((r) => r.id === id);
@@ -514,6 +532,7 @@ registerActions(
     "mon-refresh",
     "mon-interval-save",
     "mon-fix",
+    "mon-access",
     "mon-copy",
   ],
   async (event) => {
@@ -592,12 +611,16 @@ registerActions(
         );
       case "mon-confirm":
         return monSubmit();
+      case "mon-access":
+        return monAccess();
       case "mon-copy":
         try {
           await navigator.clipboard.writeText($("#mon-url").textContent);
           toast("地址已复制");
         } catch {
-          toast("请手动选择并复制抓取地址。");
+          const code = $("#mon-url");
+          if (code) window.getSelection()?.selectAllChildren(code);
+          toast("浏览器无法自动复制，请手动复制抓取地址。");
         }
     }
   },

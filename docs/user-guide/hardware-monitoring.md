@@ -27,7 +27,7 @@ Monitoring reuses the controller address and credentials over HTTPS on port 443.
 3. In **Configuration → Hardware monitoring**, select a count to filter the table. Open details for sample and failure counts. Applying configuration does not verify collection. For failures, check credentials and management connectivity. For unknown status, check service readiness and metric endpoints.
 4. Disable monitoring from Managed devices. Disabling the last device restores the previous collector configuration. **Deployment history** can restore an earlier device list without restoring old passwords. For legacy unlinked endpoints, history also offers a full return to the original configuration.
 
-PXEye reads the collector directly. Copy the cluster-internal address from **Site settings → Monitoring access** and configure Prometheus separately. Enabling monitoring creates no Service or ServiceMonitor.
+PXEye reads the collector directly. Copy the cluster-internal address from **Hardware monitoring → Monitoring access** and configure Prometheus separately. Enabling monitoring creates no Service or ServiceMonitor.
 
 ### Reading endpoint status
 
@@ -77,7 +77,7 @@ scrape_configs:
 
 ## 5. Grafana dashboards
 
-Download the dashboard JSON from **Site settings → Monitoring access** (power shelf and switch BMC, each in English and Chinese). In Grafana choose **Dashboards → New → Import**, upload the file and select your Prometheus data source when asked. Dashboard filters use the `rack_id` and `endpoint_ip` labels.
+Download the dashboard JSON from **Hardware monitoring → Monitoring access** (power shelf and switch BMC, each in English and Chinese). In Grafana choose **Dashboards → New → Import**, upload the file and select your Prometheus data source when asked. Dashboard filters use the `rack_id` and `endpoint_ip` labels.
 
 ## 6. Metric dictionary
 

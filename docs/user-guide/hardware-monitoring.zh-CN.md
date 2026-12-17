@@ -27,7 +27,7 @@ product_version: "0.22.16"
 3. 在 **配置 → 硬件监控** 点击统计数字筛选设备，打开详情查看样本数和累计失败次数。下发成功仅表示配置已应用。采集异常时核对凭据和管理网络，状态未知时先检查服务就绪情况及指标接口。
 4. 在纳管设备中选择 **停用监控**。停用最后一台会恢复接入前的采集配置。**下发记录** 可恢复历史设备清单，不恢复旧密码。旧版未关联设备的端点可从此处整体恢复到接入前配置。
 
-PXEye 直接读取采集服务。请在 **站点设置 → 监控接入** 复制集群内地址，自行配置 Prometheus 抓取。启用监控不会新建 Service 或 ServiceMonitor。
+PXEye 直接读取采集服务。请在 **硬件监控 → 监控接入** 复制集群内地址，自行配置 Prometheus 抓取。启用监控不会新建 Service 或 ServiceMonitor。
 
 ### 如何判断端点状态
 
@@ -77,7 +77,7 @@ scrape_configs:
 
 ## 5. Grafana 看板
 
-在 **站点设置 → 监控接入** 下载看板 JSON（电源框与交换机 BMC，各有中文和英文版）。在 Grafana 选择 **Dashboards → New → Import**，上传文件，并在提示时选择你的 Prometheus 数据源。看板过滤使用 `rack_id` 和 `endpoint_ip` 标签。
+在 **硬件监控 → 监控接入** 下载看板 JSON（电源框与交换机 BMC，各有中文和英文版）。在 Grafana 选择 **Dashboards → New → Import**，上传文件，并在提示时选择你的 Prometheus 数据源。看板过滤使用 `rack_id` 和 `endpoint_ip` 标签。
 
 ## 6. 指标字典
 
