@@ -269,6 +269,7 @@ class HardwareMonitoring:
         port = config.get("port", 9009)
         values = {
             "enabled": config.get("enabled", True) is not False,
+            "status_poll_seconds": config.get("status_poll_seconds", 300),
             "namespace": str(namespace),
             "deployment": deployment,
             "service": str(config.get("service") or deployment),
@@ -276,6 +277,12 @@ class HardwareMonitoring:
             "secret": str(config.get("secret") or "pxeye-health-bmc-credentials"),
             "mount_path": str(config.get("mount_path") or "/run/secrets/pxeye-monitoring"),
         }
+        if (
+            isinstance(values["status_poll_seconds"], bool)
+            or not isinstance(values["status_poll_seconds"], int)
+            or not 30 <= values["status_poll_seconds"] <= 3600
+        ):
+            raise ValueError("硬件监控 status_poll_seconds 必须是 30 到 3600 之间的整数。")
         for key in ("namespace", "deployment", "service", "secret"):
             if not K8S_NAME.fullmatch(values[key]):
                 raise ValueError("硬件监控配置中的 %s 不是有效的 Kubernetes 名称。" % key)
@@ -628,6 +635,7 @@ class HardwareMonitoring:
         applied = self.state.get("applied") or {}
         base = {
             "enabled": values["enabled"],
+            "status_poll_seconds": values["status_poll_seconds"],
             "target": self.target(),
             "revision": self.state["revision"],
             "endpoints": copy.deepcopy(self.state["endpoints"]),
@@ -683,7 +691,11 @@ class HardwareMonitoring:
                             self.last_sample = None
                 except Exception:
                     logging.exception("Hardware monitoring status check failed")
-                time.sleep(max(1, 30 - (time.monotonic() - started)))
+                try:
+                    interval = self.settings()["status_poll_seconds"]
+                except (KeyError, ValueError):
+                    interval = 300
+                time.sleep(max(1, interval - (time.monotonic() - started)))
 
         threading.Thread(target=sample, daemon=True, name="pxeye-health-status").start()
 

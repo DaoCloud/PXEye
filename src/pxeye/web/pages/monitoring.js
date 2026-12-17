@@ -172,7 +172,7 @@ function monTimeline(e) {
     return `<i data-health="${p?.state || "empty"}" title="${esc(title)}"></i>`;
   }).join("");
   const history = e.history || [];
-  return `<div class="mon-timeline" role="img" aria-label="近 15 分钟，共 ${history.length} 次检查，${history.filter((p) => p.state === "failing").length} 次异常">${bars}</div>`;
+  return `<div class="mon-timeline" role="img" aria-label="最近检查记录，共 ${history.length} 次检查，${history.filter((p) => p.state === "failing").length} 次异常">${bars}</div>`;
 }
 function monGroup(key, devices) {
   const [title, color] = monStates[key];
@@ -189,9 +189,14 @@ function monGroup(key, devices) {
 }
 function monitoringPage() {
   const m = state.mon;
+  const statusInterval = m?.status_poll_seconds || 300;
+  const statusIntervalLabel =
+    statusInterval % 60 === 0
+      ? `${statusInterval / 60} 分钟`
+      : `${statusInterval} 秒`;
   const head = heading(
     "硬件监控",
-    "每 30 秒检查一次采集服务，显示电源框和 NVSwitch 的数据更新情况。",
+    `每 ${statusIntervalLabel} 读取一次采集服务状态，显示电源框和 NVSwitch 的数据更新情况。`,
     button("刷新", "mon-refresh") +
       button("下发记录", "mon-history", false, m ? "" : "disabled") +
       button("管理设备", "mon-devices", true),
@@ -291,7 +296,7 @@ function monitoringPage() {
   return (
     start +
     filters +
-    `<div class="mon-legend">${legend}<span><i data-health="empty"></i>无记录</span><span>每格 30 秒，检查时间以 PXEye 为准</span></div>` +
+    `<div class="mon-legend">${legend}<span><i data-health="empty"></i>无记录</span><span>每格代表一次 PXEye 检查，检查时间以 PXEye 为准</span></div>` +
     (keys.length
       ? keys
           .map((key) =>
