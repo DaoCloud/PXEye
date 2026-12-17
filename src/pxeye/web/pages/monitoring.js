@@ -130,9 +130,7 @@ function monRows() {
       };
     })
     .sort(
-      (a, b) =>
-        Object.keys(monStates).indexOf(a.state) -
-        Object.keys(monStates).indexOf(b.state),
+      (a, b) => monGroupOrder.indexOf(a.state) - monGroupOrder.indexOf(b.state),
     );
 }
 function monConfigBadge(e) {
@@ -150,6 +148,8 @@ const monHints = {
   pending: "等待首次采集或下一轮确认",
   ok: "已观察到采集轮次更新且有传感器数据",
 };
+// 把用户最关心的“尚未确认”和“已正常”放在前面；空分组在页面中不占位。
+const monGroupOrder = ["pending", "ok", "failing", "unknown"];
 function monTime(t) {
   if (!t) return "—";
   const d = new Date(t * 1000);
@@ -222,9 +222,9 @@ function monitoringPage() {
   if (!all.length) f.status = "";
   const summary = [
     ["", "监控设备"],
+    ["pending", "等待采集"],
     ["ok", "采集正常"],
     ["failing", "采集异常"],
-    ["pending", "等待采集"],
     ["unknown", "状态未知"],
   ]
     .map(
@@ -245,11 +245,11 @@ function monitoringPage() {
       `<section class="mon-onboard"><h2>还没有启用监控的设备</h2>
       <p>在纳管设备中选择电源框或 NVSwitch，核对控制器地址、MAC、序列号和凭据，再启用监控。</p>
       ${button("前往纳管设备", "mon-devices", true)}</section>` +
-      `<div class="mon-guide">${Object.entries(monStates)
-        .map(
-          ([key, [label, color]]) =>
-            `<div>${badge(label, color)}<span>${monHints[key]}</span></div>`,
-        )
+      `<div class="mon-guide">${monGroupOrder
+        .map((key) => {
+          const [label, color] = monStates[key];
+          return `<div>${badge(label, color)}<span>${monHints[key]}</span></div>`;
+        })
         .join("")}</div>`
     );
   const racks = [...new Set(all.map((e) => e.rack_id).filter(Boolean))].sort();
@@ -279,22 +279,29 @@ function monitoringPage() {
         .toLowerCase()
         .includes(f.query.trim().toLowerCase()),
   );
-  const keys = f.status ? [f.status] : Object.keys(monStates);
-  const legend = Object.entries(monStates)
-    .map(([k, [label]]) => `<span><i data-health="${k}"></i>${label}</span>`)
+  const keys = (f.status ? [f.status] : monGroupOrder).filter(
+    (key) => f.status || visible.some((e) => e.state === key),
+  );
+  const legend = monGroupOrder
+    .map((k) => {
+      const [label] = monStates[k];
+      return `<span><i data-health="${k}"></i>${label}</span>`;
+    })
     .join("");
   return (
     start +
     filters +
     `<div class="mon-legend">${legend}<span><i data-health="empty"></i>无记录</span><span>每格 30 秒，检查时间以 PXEye 为准</span></div>` +
-    keys
-      .map((key) =>
-        monGroup(
-          key,
-          visible.filter((e) => e.state === key),
-        ),
-      )
-      .join("")
+    (keys.length
+      ? keys
+          .map((key) =>
+            monGroup(
+              key,
+              visible.filter((e) => e.state === key),
+            ),
+          )
+          .join("")
+      : '<div class="mon-none">当前筛选没有设备</div>')
   );
 }
 function monitoringSitePanel() {
