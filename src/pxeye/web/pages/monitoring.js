@@ -451,7 +451,7 @@ function monHistory() {
       : "") + button("关闭", "close"),
   );
 }
-const monImpact = "配置变化可能滚动重启采集服务，短暂中断采集。不会重启设备。";
+const monImpact = "更新采集服务可能短暂中断采集，不会重启设备。";
 const monFirst =
   "首次启用会将采集来源切换为本页管理的设备，关闭原生 API 发现、健康上报、日志和漏液采集。如有其他业务依赖，请取消操作。";
 async function monPreview(mode, id) {
@@ -488,8 +488,8 @@ async function monPreview(mode, id) {
     if (state.wizard !== w) return;
     modal(
       action + "硬件监控",
-      "检查未通过，未下发任何变更",
-      '<div class="live-note live-warning">' + esc(error.message) + "</div>",
+      error.message || "检查未通过",
+      '<div class="live-note">未下发任何变更，已有监控配置保持不变。</div>',
       button("关闭", "close"),
     );
     return;
@@ -517,7 +517,7 @@ async function monPreview(mode, id) {
       (check.local_only
         ? '<div class="live-note">设备信息和凭据一致。确认后仅关联到硬件监控列表，不更改采集配置或重启采集服务。</div>'
         : check.token
-          ? `<div class="live-note live-warning">${note} ${monImpact}</div>`
+          ? `<div class="live-note live-warning">${note} ${check.update_notice ? esc(check.update_notice) + "不会重启设备。" : monImpact}</div>`
           : '<div class="live-note">请先补齐设备资料，再重新启用。当前未下发任何变更。</div>') +
       eqError(),
     button("取消", "close") +

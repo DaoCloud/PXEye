@@ -149,39 +149,30 @@ def combined_array(external, endpoints):
     return combined
 
 
-def check_merge(service, deployment, external, endpoints, managed):
+def check_merge(service, external, endpoints, managed):
     if not external:
         return None
     original = external["endpoints"]
-    if len(original) + len(endpoints) > MAX_ENDPOINTS or any(
-        e["ip"] in original
-        or any(
-            e["mac"] == o["mac"] or (e["kind"], e["serial"]) == (o["kind"], o["serial"])
-            for o in original.values()
-        )
-        for e in endpoints
-    ):
-        raise ValueError("端点数量超限或设备与已有监控端点冲突，未下发。")
+    if len(original) + len(endpoints) > MAX_ENDPOINTS:
+        raise ValueError(f"合并后超过 {MAX_ENDPOINTS} 个端点，请减少所选设备。")
+    for endpoint in endpoints:
+        if endpoint["ip"] in original:
+            raise ValueError("控制器地址已由外部监控使用，请核对设备信息。")
+        for existing in original.values():
+            if endpoint["mac"] == existing["mac"]:
+                raise ValueError("控制器 MAC 已由外部监控使用，请核对登记地址。")
+            if endpoint["kind"] == existing["kind"] and endpoint["serial"] == existing["serial"]:
+                raise ValueError("同类设备的序列号已由外部监控使用，请核对登记信息。")
     if managed.keys() & external["profiles"].keys():
         raise ValueError("凭据名称与外部配置冲突，未下发。")
-    if any(external["env"].get(PREFIX + k) != v for k, v in FIXED_ENV):
-        raise ValueError("已有采集开关与 PXEye 不一致，无法在保持原配置的同时新增端点。")
+    conflicts = [k for k, v in FIXED_ENV if external["env"].get(PREFIX + k) != v]
+    if conflicts:
+        raise ValueError("以下采集开关缺失或不一致，已保留原配置：" + "、".join(conflicts))
     combined_array(external, endpoints)
     try:
         profiles(json.dumps({"profiles": managed}))
     except ValueError:
         raise ValueError("PXEye 凭据格式无法安全合并。") from None
-    strategy = deployment["spec"].get("strategy", {})
-    rolling = strategy.get("rollingUpdate") or {}
-    unavailable = rolling.get("maxUnavailable", "25%")
-    replicas = deployment["spec"].get("replicas", 1)
-    if (
-        strategy.get("type", "RollingUpdate") != "RollingUpdate"
-        or not replicas
-        or rolling.get("maxSurge") in (0, "0%")
-        or not (unavailable in (0, "0%") or (unavailable == "25%" and replicas < 4))
-    ):
-        raise ValueError("采集服务的更新策略不能保证新副本就绪前保留原副本，已停止下发。")
     previous = (service.state.get("applied") or {}).get("merge")
     if previous:
         return previous

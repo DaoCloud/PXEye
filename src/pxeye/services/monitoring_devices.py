@@ -93,7 +93,7 @@ def device_sources(app, keys):
     return result
 
 
-def guard(service, values, deployment):
+def guard(service, values, deployment, *, writing=True):
     """Never adopt an external static source or overwrite a changed projection."""
     _, container = service._find_container(deployment, values)
     env = service._current_managed(container)
@@ -101,7 +101,8 @@ def guard(service, values, deployment):
     revision = (template.get("metadata", {}).get("annotations") or {}).get(ANNOTATION)
     applied = service.state.get("applied") or {}
     check_runtime(template["spec"], applied.get("merge"))
-    if len(env) != len(service._snapshot(deployment, values)["env"]):
+    snapshot = service._snapshot(deployment, values)
+    if len(env) != len(snapshot["env"]):
         raise MonitoringConflict("采集环境变量重复，无法确认实际配置。")
     if applied.get("merge") and not service.state.get("baseline"):
         raise MonitoringConflict("原始配置快照缺失，未修改运行配置。")
@@ -113,8 +114,7 @@ def guard(service, values, deployment):
         if service._projection(deployment, values, env)[2]:
             raise MonitoringConflict("凭据挂载已变化，请先核对运行配置。")
     else:
-        snapshot = service._snapshot(deployment, values)
-        if any(
+        if writing and any(
             env.get(name) in ("true", "<valueFrom>")
             for name, value in managed_env([], values["mount_path"]).items()
             if value == "false"
@@ -130,6 +130,15 @@ def guard(service, values, deployment):
             )
         ):
             raise ValueError("检测到已有监控配置，未接管或覆盖。请先核对配置来源。")
+
+
+def update_notice(spec):
+    """The operator owns rollout policy. PXEye never changes it to enable monitoring."""
+    if spec.get("paused") or spec.get("replicas", 1) == 0:
+        return "采集服务已暂停更新或副本数为零。配置可保存，恢复服务后才能确认生效。"
+    if (spec.get("strategy") or {}).get("type") == "Recreate":
+        return "采集服务采用 Recreate 策略。重建期间所有端点暂停采集，新采集 Pod 就绪后恢复。"
+    return "更新采集服务期间，已有端点的采集可能短暂中断。"
 
 
 def selection(service, body, actor, commit):
@@ -224,7 +233,7 @@ def selection(service, body, actor, commit):
             raise ValueError("设备资料不完整，请重新检查。")
         return result
     deployment = service._deployment(values)
-    guard(service, values, deployment)
+    guard(service, values, deployment, writing=False)
     external = source(service, values, deployment)
     links = dict(service.state.get("external_links", {}))
     if mode == "enable" and links and any(not match(link, external) for link in links.values()):
@@ -257,6 +266,10 @@ def selection(service, body, actor, commit):
             raise ValueError("外部端点已变化，不能将其转为 PXEye 管理。")
     endpoints = list(by_id.values())
     local_only = all(row.get("external") for row in changes)
+    if not local_only:
+        if not external and not applied.get("env_hash"):
+            guard(service, values, deployment)
+        result["update_notice"] = update_notice(deployment["spec"])
     result.update(
         local_only=local_only, coexist=bool(external), restore=not endpoints and not local_only
     )
@@ -281,7 +294,7 @@ def selection(service, body, actor, commit):
     merged.update(updates)
     merge = None
     if endpoints and not local_only:
-        merge = check_merge(service, deployment, external, endpoints, merged)
+        merge = check_merge(service, external, endpoints, merged)
     if not local_only and any(
         not (
             merged.get(e["credentials_profile"], {}).get("username")
@@ -305,6 +318,7 @@ def selection(service, body, actor, commit):
                 links,
                 merge,
                 external and external["version"],
+                result.get("update_notice"),
                 deployment["spec"]["template"],
                 metadata.get("resourceVersion"),
             ],

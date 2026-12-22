@@ -595,7 +595,10 @@ class HardwareMonitoring:
         while True:
             row = self.cluster.get("deployments", values["deployment"], values["namespace"]) or {}
             status = row.get("status") or {}
-            replicas = (row.get("spec") or {}).get("replicas", 1)
+            spec = row.get("spec") or {}
+            replicas = spec.get("replicas", 1)
+            if spec.get("paused") or replicas == 0:
+                return None
             generation = (row.get("metadata") or {}).get("generation", 1)
             if (
                 status.get("observedGeneration", 0) >= generation
@@ -798,7 +801,7 @@ class HardwareMonitoring:
             from pxeye.services.monitoring_devices import guard
 
             try:
-                guard(self, values, deployment)
+                guard(self, values, deployment, writing=False)
                 if self.state.get("external_links"):
                     from pxeye.services.monitoring_external import match, source
 
@@ -1220,7 +1223,7 @@ class HardwareMonitoring:
         if live:
             if bindings is None:
                 raise ValueError("已有外部端点，请从纳管设备启用监控。")
-            config = check_merge(self, deployment, live, endpoints, profiles)
+            config = check_merge(self, live, endpoints, profiles)
             if external and (external != live or config != merge):
                 raise MonitoringConflict("已有配置已变化，请重新预览。")
             merge = config
@@ -1257,7 +1260,18 @@ class HardwareMonitoring:
             self._record("failed", "下发失败：" + str(error), actor, endpoints)
             raise
         try:
-            self._wait_ready(values)
+            ready = self._wait_ready(values)
+            if ready is None:
+                message = "配置已写入。采集服务暂停更新或副本数为零，恢复后请核对采集状态。"
+                self._record(
+                    "needs_attention",
+                    message,
+                    actor,
+                    endpoints,
+                    deployed_revision=revision,
+                    **fields,
+                )
+                return {"status": "needs_attention", "restarted": False, "message": message}
         except TimeoutError:
             message = "配置已写入但 hardware-health 未在 %d 秒内就绪；请查看 Pod 事件与日志。" % (
                 self.wait_seconds
@@ -1267,14 +1281,14 @@ class HardwareMonitoring:
             )
             raise ValueError(message) from None
         except ClusterError as error:
-            message = "配置已写入，但读取滚动状态失败：" + str(error)
+            message = "配置已写入，但读取采集服务状态失败：" + str(error)
             self._record(
                 "needs_attention", message, actor, endpoints, deployed_revision=revision, **fields
             )
             raise ValueError(message) from None
         self._record(
             "applied",
-            "已下发 %d 个端点并完成滚动重启。" % len(endpoints),
+            "已下发 %d 个端点，采集服务已就绪。" % len(endpoints),
             actor,
             endpoints,
             deployed_revision=revision,
@@ -1312,10 +1326,13 @@ class HardwareMonitoring:
                 source(self, values, deployment)
             containers, volumes, changed = self._restore_projection(deployment, values, baseline)
             warning = ""
+            restarted = False
             if changed:
                 self._patch_deployment(values, deployment, containers, volumes, None)
                 try:
-                    self._wait_ready(values)
+                    restarted = self._wait_ready(values) is not None
+                    if not restarted:
+                        warning = "已恢复原配置，采集服务尚未运行或已暂停更新。"
                 except (TimeoutError, ClusterError):
                     warning = "已恢复原配置，但未确认采集服务就绪，请检查 Pod 状态。"
             self.state["revision"] += 1
@@ -1338,7 +1355,7 @@ class HardwareMonitoring:
         return self.view() | {
             "result": {
                 "status": "needs_attention" if warning else "disabled",
-                "restarted": changed,
+                "restarted": restarted,
                 "message": warning or "已停用监控并恢复 Deployment 原有配置。",
             }
         }
