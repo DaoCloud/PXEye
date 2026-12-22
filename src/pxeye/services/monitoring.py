@@ -10,6 +10,9 @@ PXEye owns three things here, none of which touch the Helm release:
   restart.  Every other variable of the container is preserved untouched, and the original
   state of what PXEye changes is snapshotted (``baseline``) so monitoring can be disabled again.
 
+Externally configured endpoints stay outside the draft and history. When both sources
+are present, a sidecar merges the read-only Secrets into a memory-backed volume.
+
 The collection state shown to the operator is read back from the service's own ``/metrics`` and
 ``/telemetry`` pages, see ``HardwareMonitoring.status``.
 """
@@ -360,6 +363,16 @@ class HardwareMonitoring:
         return secret, profiles
 
     def _write_secret(self, values, secret, profiles):
+        if (
+            secret
+            and (secret["metadata"].get("labels") or {}).get("app.kubernetes.io/managed-by")
+            != "pxeye"
+        ):
+            raise ValueError("已有同名外部凭据，未覆盖。")
+        if secret:
+            raw = (secret.get("data") or {}).get(CREDENTIALS_KEY)
+            if raw and json.loads(base64.b64decode(raw)).keys() != {"profiles"}:
+                raise ValueError("凭据文件含有其他配置，未覆盖。")
         payload = base64.b64encode(
             json.dumps({"profiles": profiles}, ensure_ascii=False).encode()
         ).decode()
@@ -460,11 +473,17 @@ class HardwareMonitoring:
             if item.get("name") in MANAGED_ENV
         }
 
-    def _projection(self, deployment, values, env):
+    def _projection(self, deployment, values, env, merge=None):
         """New containers/volumes carrying the managed env, credential volume and mount."""
         spec = copy.deepcopy(deployment["spec"]["template"]["spec"])
         index, container = self._find_container(deployment, values)
         containers = spec["containers"]
+        from pxeye.services.monitoring_external import OUTPUT
+
+        merge = merge or (self.state.get("applied") or {}).get("merge")
+        mount = self._credential_mount(values)
+        if merge:
+            mount["name"] = OUTPUT
         current_volumes = spec.get("volumes") or []
         before = (
             self._current_managed(container) == env,
@@ -474,23 +493,24 @@ class HardwareMonitoring:
                 for v in current_volumes
             ),
             any(
-                m.get("name") == VOLUME
+                m.get("name") == mount["name"]
                 and m.get("mountPath") == values["mount_path"]
                 and m.get("readOnly") is True
                 for m in container.get("volumeMounts") or []
             ),
             sum(1 for v in current_volumes if v.get("name") == VOLUME) == 1,
-            sum(1 for m in container.get("volumeMounts") or [] if m.get("name") == VOLUME) == 1,
+            sum(1 for m in container.get("volumeMounts") or [] if m.get("name") == mount["name"])
+            == 1,
         )
         target = containers[index]
         items = target.get("env") or []
         for name in MANAGED_ENV:
             items = self._upsert(items, {"name": name, "value": env[name]})
         target["env"] = items
-        target["volumeMounts"] = self._upsert(
-            target.get("volumeMounts") or [], self._credential_mount(values)
-        )
+        target["volumeMounts"] = self._upsert(target.get("volumeMounts") or [], mount)
         volumes = self._upsert(current_volumes, self._credential_volume(values))
+        if merge:
+            volumes = self._upsert(volumes, {"name": OUTPUT, "emptyDir": {"medium": "Memory"}})
         return containers, volumes, not all(before)
 
     def _restore_projection(self, deployment, values, baseline):
@@ -508,9 +528,13 @@ class HardwareMonitoring:
                 items.append(item)
         items.extend(original.values())
         target["env"] = items
-        mounts = [m for m in target.get("volumeMounts") or [] if m.get("name") != VOLUME]
+        from pxeye.services.monitoring_external import OUTPUT
+
+        mounts = [
+            m for m in target.get("volumeMounts") or [] if m.get("name") not in (VOLUME, OUTPUT)
+        ]
         target["volumeMounts"] = mounts + list(baseline.get("volume_mounts") or [])
-        volumes = [v for v in spec.get("volumes") or [] if v.get("name") != VOLUME]
+        volumes = [v for v in spec.get("volumes") or [] if v.get("name") not in (VOLUME, OUTPUT)]
         volumes += list(baseline.get("volumes") or [])
         before = deployment["spec"]["template"]["spec"]
         changed = (
@@ -539,7 +563,7 @@ class HardwareMonitoring:
             "recorded_at": time.time(),
         }
 
-    def _patch_deployment(self, values, deployment, containers, volumes, annotation):
+    def _patch_deployment(self, values, deployment, containers, volumes, annotation, merge=None):
         body = {
             "metadata": {"resourceVersion": deployment["metadata"].get("resourceVersion")},
             "spec": {
@@ -549,6 +573,14 @@ class HardwareMonitoring:
                 }
             },
         }
+        if merge or (self.state.get("applied") or {}).get("merge"):
+            from pxeye.services.monitoring_external import MERGER, merger
+
+            spec = deployment["spec"]["template"]["spec"]
+            init = [c for c in spec.get("initContainers", []) if c["name"] != MERGER]
+            if merge:
+                init.append(merger(merge))
+            body["spec"]["template"]["spec"]["initContainers"] = init
         try:
             self.cluster.patch("deployments", values["deployment"], body, values["namespace"])
         except ClusterError as error:
@@ -568,6 +600,7 @@ class HardwareMonitoring:
             if (
                 status.get("observedGeneration", 0) >= generation
                 and status.get("updatedReplicas", 0) >= replicas
+                and status.get("replicas", replicas) == replicas
                 and status.get("availableReplicas", 0) >= replicas
                 and not status.get("unavailableReplicas")
             ):
@@ -614,6 +647,12 @@ class HardwareMonitoring:
             return {"detected": True, "reason": str(error)}
         template = deployment["spec"]["template"]
         annotation = (template.get("metadata", {}).get("annotations") or {}).get(ANNOTATION)
+        from pxeye.services.monitoring_external import check_runtime
+
+        try:
+            check_runtime(template["spec"], applied.get("merge"))
+        except MonitoringConflict as error:
+            return {"detected": True, "reason": str(error)}
         if env_hash(self._current_managed(container)) != applied["env_hash"]:
             return {"detected": True, "reason": "运行中的受管环境变量与 PXEye 下发的不一致。"}
         if self._projection(deployment, values, self._current_managed(container))[2]:
@@ -634,16 +673,19 @@ class HardwareMonitoring:
             for key in ("revision", "applied_at", "actor", "status", "message")
         }
 
+    def _active(self):
+        managed = (self.state.get("applied") or {}).get("endpoints", [])
+        return managed + list(self.state.get("external_links", {}).values())
+
     def view(self):
         values = self.settings()
-        applied = self.state.get("applied") or {}
         base = {
             "enabled": values["enabled"],
             "status_poll_seconds": values["status_poll_seconds"],
             "target": self.target(),
             "revision": self.state["revision"],
             "endpoints": copy.deepcopy(self.state["endpoints"]),
-            "active": copy.deepcopy(applied.get("endpoints", [])),
+            "active": copy.deepcopy(self._active()),
             "bindings": copy.deepcopy(self.state.get("bindings", {})),
             "profiles": [],
             "applied": self._applied_view(self.state.get("applied")),
@@ -658,6 +700,10 @@ class HardwareMonitoring:
             "dashboards": self.dashboards(),
             "warnings": [],
         }
+        for e in base["active"]:
+            if e.get("external"):
+                base["bindings"][e["id"]] = e.pop("binding")
+                e.pop("credentials_profile", None)
         if not values["enabled"]:
             return base
         if base["active"]:
@@ -688,7 +734,7 @@ class HardwareMonitoring:
                 try:
                     settings = self.settings()
                     delay = settings["status_poll_seconds"]
-                    if (self.state.get("applied") or {}).get("endpoints") and settings["enabled"]:
+                    if self._active() and settings["enabled"]:
                         self.status()
                         with self.status_lock:
                             delay -= time.monotonic() - self.last_sample[1]
@@ -747,24 +793,31 @@ class HardwareMonitoring:
                 ) + "无法读取 /telemetry，未能核对采集样本。"
         if applied is not self.state.get("applied") and applied:
             raise MonitoringConflict("监控配置刚刚更新，请刷新。")
-        if deployment and applied.get("env_hash"):
+        active = self._active()
+        if deployment and (applied.get("env_hash") or self.state.get("external_links")):
             from pxeye.services.monitoring_devices import guard
 
             try:
                 guard(self, values, deployment)
+                if self.state.get("external_links"):
+                    from pxeye.services.monitoring_external import match, source
+
+                    external = source(self, values, deployment)
+                    if any(not match(e, external) for e in active if e.get("external")):
+                        raise MonitoringConflict("外部端点配置已变化。")
             except ValueError:
                 message = "运行配置与下发记录不一致。"
                 reachable = False
         rows, summary = self._classify(
-            applied.get("endpoints") or [],
-            applied.get("endpoints") or [],
+            active,
+            active,
             metrics,
             telemetry,
             reachable and telemetry is not None and bool(ready),
         )
         checked = time.time()
         current = {}
-        for endpoint, row in zip(applied.get("endpoints") or [], rows):
+        for endpoint, row in zip(active, rows):
             key = (
                 row["id"],
                 row["ip"],
@@ -913,9 +966,7 @@ class HardwareMonitoring:
             elif (item["mac"], item["ip"]) not in deployed:
                 row.update(state="pending", detail="该端点尚未下发到集群；请先预览并应用。")
             elif count > 0 and stale and row["sensor_runs"] > 0:
-                detail = (
-                    "最近一轮未读到传感器数据，已有 %d 个样本无法证明数据仍在更新" % count
-                )
+                detail = "最近一轮未读到传感器数据，已有 %d 个样本无法证明数据仍在更新" % count
                 if bad:
                     detail += "，累计 %d 次采集失败" % bad
                 detail += "。请核对设备凭据与管理网络。"
@@ -1064,9 +1115,7 @@ class HardwareMonitoring:
         with self.lock:
             self.state["status_poll_seconds"] = seconds
             self._save()
-        return self.view() | {
-            "result": {"status": "applied", "message": "状态检查间隔已保存。"}
-        }
+        return self.view() | {"result": {"status": "applied", "message": "状态检查间隔已保存。"}}
 
     # ---- credentials ----------------------------------------------------------------------
     def credentials(self, body, actor):
@@ -1078,6 +1127,10 @@ class HardwareMonitoring:
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise ValueError("profile 名称只能包含字母、数字和 . _ : -，且不超过 64 个字符。")
         with self.lock:
+            from pxeye.services.monitoring_external import source
+
+            if source(self, values, self._deployment(values)):
+                raise ValueError("已有外部配置，请通过纳管设备同步 PXEye 凭据。")
             secret, profiles = self._read_secret(values)
             referenced = {row["credentials_profile"] for row in self.state["endpoints"]} | {
                 row["credentials_profile"]
@@ -1142,7 +1195,7 @@ class HardwareMonitoring:
         )
         self._save()
 
-    def _apply_current(self, actor, bindings=None, deployment=None):
+    def _apply_current(self, actor, bindings=None, deployment=None, external=None, merge=None):
         values = self._require_enabled()
         endpoints, errors = normalize_endpoints(self.state["endpoints"])
         if not endpoints:
@@ -1160,15 +1213,26 @@ class HardwareMonitoring:
         env = managed_env(endpoints, values["mount_path"])
         deployment = deployment or self._deployment(values)
         from pxeye.services.monitoring_devices import guard
+        from pxeye.services.monitoring_external import check_merge, combined_array, source
 
         guard(self, values, deployment)
-        if self.state.get("baseline") is None:
+        live = source(self, values, deployment)
+        if live:
+            if bindings is None:
+                raise ValueError("已有外部端点，请从纳管设备启用监控。")
+            config = check_merge(self, deployment, live, endpoints, profiles)
+            if external and (external != live or config != merge):
+                raise MonitoringConflict("已有配置已变化，请重新预览。")
+            merge = config
+            env[ENV_ENDPOINTS] = combined_array(live, endpoints)
+        if not (self.state.get("applied") or {}).get("env_hash"):
             self.state["baseline"] = self._snapshot(deployment, values)
             self._save()
-        containers, volumes, changed = self._projection(deployment, values, env)
+        containers, volumes, changed = self._projection(deployment, values, env, merge)
         revision = self.state["revision"]
         previous = self.state.get("applied") or {}
         fields = {
+            "merge": merge,
             "bindings": bindings or {},
             "env_hash": env_hash(env),
             "endpoints": copy.deepcopy(endpoints),
@@ -1188,7 +1252,7 @@ class HardwareMonitoring:
                 "message": self.state["applied"]["message"],
             }
         try:
-            self._patch_deployment(values, deployment, containers, volumes, str(revision))
+            self._patch_deployment(values, deployment, containers, volumes, str(revision), merge)
         except (ClusterError, MonitoringConflict) as error:
             self._record("failed", "下发失败：" + str(error), actor, endpoints)
             raise
@@ -1236,12 +1300,16 @@ class HardwareMonitoring:
         with self.lock:
             self._check_revision(body.get("expected_revision"))
             baseline = self.state.get("baseline")
-            if baseline is None:
+            if baseline is None or not (self.state.get("applied") or {}).get("env_hash"):
                 raise ValueError("尚未下发过监控配置，无需停用。")
             deployment = self._deployment(values)
             from pxeye.services.monitoring_devices import guard
 
             guard(self, values, deployment)
+            if (self.state.get("applied") or {}).get("merge"):
+                from pxeye.services.monitoring_external import source
+
+                source(self, values, deployment)
             containers, volumes, changed = self._restore_projection(deployment, values, baseline)
             warning = ""
             if changed:
@@ -1298,10 +1366,19 @@ class HardwareMonitoring:
             endpoints, errors = normalize_endpoints(row["endpoints"])
             if errors:
                 raise ValueError("历史记录中的端点已不满足当前校验规则。")
+            if any(e["id"] in self.state.get("external_links", {}) for e in endpoints):
+                raise MonitoringConflict("历史记录包含已关联的外部端点，不能回滚。")
+            previous = self.state["endpoints"]
             self.state["endpoints"] = endpoints
             self.state["revision"] += 1
-            self._save()
-            result = self._apply_current(actor, row.get("bindings"))
+            try:
+                result = self._apply_current(actor, row.get("bindings"))
+            except Exception:
+                self.state["endpoints"] = (self.state.get("applied") or {}).get(
+                    "endpoints", previous
+                )
+                self._save()
+                raise
         return self.view() | {"result": result}
 
     def command(self, action, body, actor):

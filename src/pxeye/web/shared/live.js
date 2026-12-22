@@ -110,10 +110,10 @@ function toast(text) {
   setTimeout(() => $("#toast").classList.remove("visible"), 6000);
 }
 const pendingReads = new Map();
-async function api(path, body) {
+async function api(path, body, { readOnly = false } = {}) {
   if (!body && pendingReads.has(path)) return pendingReads.get(path);
   const request = (async () => {
-    const controller = !body ? new AbortController() : null;
+    const controller = !body || readOnly ? new AbortController() : null;
     const timer = controller
       ? setTimeout(() => controller.abort(), 20000)
       : null;

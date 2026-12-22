@@ -55,6 +55,8 @@ function monDeviceCell(d) {
   if (!state.mon) return badge("暂不可用");
   if (!state.mon.enabled) return badge("未开放");
   const bound = monBinding(d);
+  if (bound?.endpoint.external)
+    return badge(bound.stale ? "待核对" : "外部监控", "blue");
   return bound?.stale
     ? badge("待同步", "amber")
     : bound
@@ -74,6 +76,14 @@ function monBlocked(devices) {
 function monRowAction(d) {
   if (!d.monitoring_id) return "";
   const binding = monBinding(d);
+  if (binding?.endpoint.external)
+    return eqAction(
+      "核对外部监控",
+      "mon-enable",
+      monBlocked([d]),
+      false,
+      eqAttr(d.id),
+    );
   return eqAction(
     !binding ? "启用监控" : binding.stale ? "同步监控" : "停用监控",
     binding && !binding.stale ? "mon-disable" : "mon-enable",
@@ -98,7 +108,11 @@ function monBatchActions() {
       eqAction(
         "停用监控",
         "mon-disable",
-        blocked || (all ? "" : "请只勾选已启用监控的设备"),
+        blocked ||
+          (bound.some((b) => b?.endpoint.external)
+            ? "外部端点由原配置管理，不能停用"
+            : "") ||
+          (all ? "" : "请只勾选已启用监控的设备"),
       ),
   );
 }
@@ -141,6 +155,13 @@ function monRows() {
 function monConfigBadge(e) {
   const current = state.mon.registered?.[e.id];
   if (state.mon.drift.detected) return badge("配置不一致", "amber");
+  if (e.external)
+    return badge(
+      current?.revision === state.mon.bindings[e.id]
+        ? "外部配置"
+        : "外部 · 待核对",
+      "blue",
+    );
   if (current && current.revision !== state.mon.bindings[e.id])
     return badge("待同步", "amber");
   return state.mon.applied?.status === "needs_attention"
@@ -190,7 +211,7 @@ function monGroup(key, devices) {
  <td>${monTime(e.last_good)}</td>
  <td>${button("详情", "mon-detail", false, eqAttr(e.id))}</td></tr>`,
   );
-  return `<section class="mon-group"><header><h2>${badge(title, color)} ${devices.length} 台</h2><span>${monHints[key]}</span></header>${rows.length ? table(["设备 / 机柜", "控制器地址", "下发状态", "近 15 分钟 · 从左到右", "上次确认正常", "操作"], rows) : '<div class="mon-none">当前分组没有匹配的设备</div>'}</section>`;
+  return `<section class="mon-group"><header><h2>${badge(title, color)} ${devices.length} 台</h2><span>${monHints[key]}</span></header>${rows.length ? table(["设备 / 机柜", "控制器地址", "监控配置", "近 15 分钟 · 从左到右", "上次确认正常", "操作"], rows) : '<div class="mon-none">当前分组没有匹配的设备</div>'}</section>`;
 }
 function monitoringPage() {
   const m = state.mon;
@@ -374,7 +395,7 @@ function monDetail(id) {
     e.serial,
     defs([
       ["设备类型", esc(monKinds[e.kind])],
-      ["已下发地址", esc(e.ip) + ":" + esc(e.port)],
+      ["监控地址", esc(e.ip) + ":" + esc(e.port)],
       ...(current && current.revision !== state.mon.bindings[id]
         ? [
             ["登记地址", esc(current.bmc_ip)],
@@ -384,7 +405,7 @@ function monDetail(id) {
         : []),
       ["控制器 MAC", esc(e.mac)],
       ["机柜", esc(e.rack_id || "—")],
-      ["下发状态", monConfigBadge(e)],
+      ["监控配置", monConfigBadge(e)],
       ["采集状态", badge(...monStates[e.state])],
       ["指标样本数", e.metric_samples ?? "—"],
       ["累计采集失败", e.failures ?? "—"],
@@ -458,40 +479,65 @@ async function monPreview(mode, id) {
     '<div class="live-empty">正在检查…</div>' + eqError(),
     button("取消", "close"),
   );
-  await busy(async () => {
-    const check = await api("/api/monitoring/device-preview", request);
+  let check;
+  try {
+    check = await api("/api/monitoring/device-preview", request, {
+      readOnly: true,
+    });
+  } catch (error) {
     if (state.wizard !== w) return;
-    w.request.token = check.token;
-    const rows = check.rows
-      .sort((a, b) => Number(!!b.problem) - Number(!!a.problem))
-      .map(
-        (r) =>
-          `<tr><td>${esc(r.serial || "未填写")}</td><td>${esc(r.ip || "—")}</td><td>${r.problem ? esc(r.problem) : badge(mode === "disable" ? "移除" : r.sync ? "同步" : "新增", "green")}</td><td>${r.problem ? button("补充信息", "mon-fix", false, eqAttr(r.id)) : ""}</td></tr>`,
-      );
-    const note = check.restore
-      ? "停用最后一台设备将恢复采集服务原有配置。"
+    modal(
+      action + "硬件监控",
+      "检查未通过，未下发任何变更",
+      '<div class="live-note live-warning">' + esc(error.message) + "</div>",
+      button("关闭", "close"),
+    );
+    return;
+  }
+  if (state.wizard !== w) return;
+  w.localOnly = check.local_only;
+  w.request.token = check.token;
+  const rows = check.rows
+    .sort((a, b) => Number(!!b.problem) - Number(!!a.problem))
+    .map(
+      (r) =>
+        `<tr><td>${esc(r.serial || "未填写")}</td><td>${esc(r.ip || "—")}</td><td>${r.problem ? esc(r.problem) : badge(r.external ? "已匹配外部端点" : mode === "disable" ? "移除" : r.sync ? "同步" : "新增", "green")}</td><td>${r.problem ? button("补充信息", "mon-fix", false, eqAttr(r.id)) : ""}</td></tr>`,
+    );
+  const note = check.restore
+    ? "停用最后一台由 PXEye 管理的设备将恢复原配置，保留外部端点。"
+    : check.coexist
+      ? "保留外部端点和原凭据，采集 Pod 将在内存中合并两份凭据。已匹配的端点仅关联到列表。"
       : check.first
         ? monFirst
         : "";
-    modal(
-      action + "硬件监控",
-      `已选 ${rows.length} 台，保留其余 ${check.retained} 台`,
-      table(["设备序列号", "控制器地址", "检查结果", ""], rows) +
-        (check.token
+  modal(
+    action + "硬件监控",
+    `已选 ${rows.length} 台，保留其余 ${check.retained} 台`,
+    table(["设备序列号", "控制器地址", "检查结果", ""], rows) +
+      (check.local_only
+        ? '<div class="live-note">设备信息和凭据一致。确认后仅关联到硬件监控列表，不更改采集配置或重启采集服务。</div>'
+        : check.token
           ? `<div class="live-note live-warning">${note} ${monImpact}</div>`
           : '<div class="live-note">请先补齐设备资料，再重新启用。当前未下发任何变更。</div>') +
-        eqError(),
-      button("取消", "close") +
-        (check.token ? button("确认" + action, "mon-confirm", true) : ""),
-    );
-  });
+      eqError(),
+    button("取消", "close") +
+      (check.token
+        ? button(
+            check.local_only ? "确认关联" : "确认" + action,
+            "mon-confirm",
+            true,
+          )
+        : ""),
+  );
 }
 async function monSubmit() {
   const w = state.wizard;
   if (state.monBusy) return;
   state.monBusy = true;
   const target = $("#resource-error");
-  target.textContent = "正在下发，请等待采集服务就绪…";
+  target.textContent = w.localOnly
+    ? "正在关联…"
+    : "正在下发，请等待采集服务就绪…";
   try {
     await busy(async () => {
       const body = w.request;
@@ -604,7 +650,7 @@ registerActions(
         };
         return modal(
           "恢复接入前配置",
-          "将停用所有设备的监控",
+          "将停用 PXEye 管理的监控",
           `<div class="live-note live-warning">包含旧版下发的端点。恢复后请从纳管设备列表重新启用监控。${monImpact}</div>` +
             eqError(),
           button("取消", "close") + button("确认恢复", "mon-confirm", true),

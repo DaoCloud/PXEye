@@ -5,11 +5,10 @@ import hmac
 import json
 
 from pxeye.common import digest
+from pxeye.services.monitoring_external import check_merge, check_runtime, match, source
 from pxeye.services.registration import registrations, secret_path
 from pxeye.services.monitoring import (
     ANNOTATION,
-    ENV_CREDENTIALS,
-    ENV_ENDPOINTS,
     MAX_ENDPOINTS,
     USERNAME,
     MonitoringConflict,
@@ -101,6 +100,11 @@ def guard(service, values, deployment):
     template = deployment["spec"]["template"]
     revision = (template.get("metadata", {}).get("annotations") or {}).get(ANNOTATION)
     applied = service.state.get("applied") or {}
+    check_runtime(template["spec"], applied.get("merge"))
+    if len(env) != len(service._snapshot(deployment, values)["env"]):
+        raise MonitoringConflict("采集环境变量重复，无法确认实际配置。")
+    if applied.get("merge") and not service.state.get("baseline"):
+        raise MonitoringConflict("原始配置快照缺失，未修改运行配置。")
     if applied.get("env_hash"):
         from pxeye.services.monitoring import env_hash
 
@@ -118,8 +122,6 @@ def guard(service, values, deployment):
             raise ValueError("已显式启用其他采集来源、上报或采集器，请先核对依赖。")
         if (
             revision
-            or ENV_ENDPOINTS in env
-            or ENV_CREDENTIALS in env
             or snapshot["volumes"]
             or snapshot["volume_mounts"]
             or any(
@@ -206,11 +208,11 @@ def selection(service, body, actor, commit):
         updates[profile] = credential
     endpoints, errors = normalize_endpoints(list(desired.values())) if desired else ([], [])
     for error in errors:
-        match = next((r for r in changes if endpoint_id(r["id"]) == error["id"]), None)
-        if match is None:
+        invalid = next((r for r in changes if endpoint_id(r["id"]) == error["id"]), None)
+        if invalid is None:
             raise ValueError(error["message"])
-        if not match["problem"]:
-            match["problem"] = error["message"]
+        if not invalid["problem"]:
+            invalid["problem"] = error["message"]
     result = dict(
         rows=changes,
         retained=len(current.keys() - {endpoint_id(k) for k in keys}),
@@ -223,7 +225,42 @@ def selection(service, body, actor, commit):
         return result
     deployment = service._deployment(values)
     guard(service, values, deployment)
-    secret, profiles = service._read_secret(values)
+    external = source(service, values, deployment)
+    links = dict(service.state.get("external_links", {}))
+    if mode == "enable" and links and any(not match(link, external) for link in links.values()):
+        raise MonitoringConflict("已关联的外部监控端点发生变化，请先核对原配置。")
+    if external:
+        result["retained"] += len(external["endpoints"])
+    by_id = {e["id"]: e for e in endpoints}
+    for change in changes:
+        ident = endpoint_id(change["id"])
+        if mode != "enable":
+            continue
+        endpoint = by_id[ident]
+        if external and endpoint["ip"] in external["endpoints"]:
+            existing = match(endpoint, external)
+            credential = updates[endpoint["credentials_profile"]]
+            if (
+                ident in current
+                or not existing
+                or external["profiles"][existing["credentials_profile"]] != credential
+            ):
+                raise ValueError("地址已在外部监控中使用，设备信息或凭据不一致，未修改任何端点。")
+            if any(k != ident and v["ip"] == endpoint["ip"] for k, v in links.items()):
+                raise ValueError("该外部端点已关联其他设备。")
+            links[ident] = dict(existing, id=ident, external=True, binding=bindings.pop(ident))
+            change["external"] = True
+            result["retained"] -= 1
+            del updates[endpoint["credentials_profile"]]
+            del by_id[ident]
+        elif ident in links:
+            raise ValueError("外部端点已变化，不能将其转为 PXEye 管理。")
+    endpoints = list(by_id.values())
+    local_only = all(row.get("external") for row in changes)
+    result.update(
+        local_only=local_only, coexist=bool(external), restore=not endpoints and not local_only
+    )
+    secret, profiles = (None, {}) if local_only else service._read_secret(values)
     metadata = (secret or {}).get("metadata", {})
     if secret and (metadata.get("labels") or {}).get("app.kubernetes.io/managed-by") != "pxeye":
         raise ValueError("已有同名外部凭据，未覆盖。")
@@ -242,7 +279,10 @@ def selection(service, body, actor, commit):
         if name in retained_profiles or name not in generated
     }
     merged.update(updates)
-    if any(
+    merge = None
+    if endpoints and not local_only:
+        merge = check_merge(service, deployment, external, endpoints, merged)
+    if not local_only and any(
         not (
             merged.get(e["credentials_profile"], {}).get("username")
             and merged[e["credentials_profile"]].get("password")
@@ -262,6 +302,9 @@ def selection(service, body, actor, commit):
                 bindings,
                 endpoints,
                 updates,
+                links,
+                merge,
+                external and external["version"],
                 deployment["spec"]["template"],
                 metadata.get("resourceVersion"),
             ],
@@ -279,6 +322,17 @@ def selection(service, body, actor, commit):
         or not hmac.compare_digest(supplied, token)
     ):
         raise MonitoringConflict("设备或集群配置已变化，请重新预览。")
+    if local_only:
+        service.state["external_links"] = links
+        service.state["revision"] += 1
+        service._save()
+        return {
+            "result": dict(
+                status="applied",
+                restarted=False,
+                message="关联成功，已加入硬件监控列表，原配置和凭据未变。",
+            )
+        }
     if endpoints and profiles != merged:
         service._write_secret(values, secret, merged)
         service.state["generated_profiles"] = sorted((generated & merged.keys()) | updates.keys())
@@ -291,7 +345,11 @@ def selection(service, body, actor, commit):
                 {"confirmation": "disable", "expected_revision": service.state["revision"]}, actor
             )
         service.state["revision"] += 1
-        result = service._apply_current(actor, bindings, deployment)
+        result = service._apply_current(actor, bindings, deployment, external, merge)
+        if links != service.state.get("external_links", {}):
+            service.state["external_links"] = links
+            service._save()
+            result["message"] += " 已匹配的外部端点已加入列表。"
         return {"result": result}
     except Exception:
         service.state["endpoints"] = (service.state.get("applied") or {}).get("endpoints", old)
