@@ -130,7 +130,15 @@ async function api(path, body, { readOnly = false } = {}) {
         credentials: "same-origin",
         ...(controller ? { signal: controller.signal } : {}),
       });
-      const data = await result.json();
+      const data = await result.json().catch((cause) => {
+        if (!(cause instanceof SyntaxError)) throw cause;
+        const hint = body && !readOnly
+          ? "操作结果未知，请先核对当前状态，避免重复提交。"
+          : "请检查服务连接。";
+        const error = Error(`服务返回了非 JSON 响应（HTTP ${result.status}）。${hint}`);
+        error.status = result.status;
+        throw error;
+      });
       if (!result.ok) {
         const message = data.error || "请求失败";
         const error = Error(result.status >= 500 && data.request_id ? `${message} 错误编号：${data.request_id}` : message);

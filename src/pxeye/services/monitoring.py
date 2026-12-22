@@ -460,7 +460,19 @@ class HardwareMonitoring:
             out.append(entry)
         return out
 
-    def _credential_volume(self, values):
+    def _credential_volume(self, values, merge):
+        if merge:
+            # Only the merger mounts these two keys. Keep the original health mount
+            # and its file permissions independent of the merger's non-root UID.
+            sources = [
+                {"secret": {"name": name, "items": [{"key": CREDENTIALS_KEY, "path": path}]}}
+                for name, path in (
+                    (merge["secret"], "original.json"),
+                    (values["secret"], "managed.json"),
+                )
+            ]
+            return {"name": VOLUME, "projected": {"defaultMode": 0o444, "sources": sources}}
+
         return {"name": VOLUME, "secret": {"secretName": values["secret"], "optional": False}}
 
     def _credential_mount(self, values):
@@ -481,6 +493,7 @@ class HardwareMonitoring:
         from pxeye.services.monitoring_external import OUTPUT
 
         merge = merge or (self.state.get("applied") or {}).get("merge")
+        volume = self._credential_volume(values, merge)
         mount = self._credential_mount(values)
         if merge:
             mount["name"] = OUTPUT
@@ -489,7 +502,11 @@ class HardwareMonitoring:
             self._current_managed(container) == env,
             any(
                 v.get("name") == VOLUME
-                and v.get("secret", {}).get("secretName") == values["secret"]
+                and (
+                    v.get("projected") == volume["projected"]
+                    if merge
+                    else v.get("secret", {}).get("secretName") == values["secret"]
+                )
                 for v in current_volumes
             ),
             any(
@@ -508,7 +525,7 @@ class HardwareMonitoring:
             items = self._upsert(items, {"name": name, "value": env[name]})
         target["env"] = items
         target["volumeMounts"] = self._upsert(target.get("volumeMounts") or [], mount)
-        volumes = self._upsert(current_volumes, self._credential_volume(values))
+        volumes = self._upsert(current_volumes, volume)
         if merge:
             volumes = self._upsert(volumes, {"name": OUTPUT, "emptyDir": {"medium": "Memory"}})
         return containers, volumes, not all(before)

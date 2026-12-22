@@ -42,8 +42,8 @@ def main():
     while True:
         try:
             payload = combine(
-                profiles(Path("/original/credentials.json").read_bytes()),
-                profiles(Path("/managed/credentials.json").read_bytes()),
+                profiles(Path("/inputs/original.json").read_bytes()),
+                profiles(Path("/inputs/managed.json").read_bytes()),
                 required,
             )
             if payload != previous:
@@ -53,9 +53,9 @@ def main():
                 temp.chmod(0o444)
                 temp.replace(target)
                 previous = payload
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
             # Never log credentials. A bad rotation must not replace a usable snapshot.
-            print("Cannot merge monitoring credentials", flush=True)
+            print("Cannot merge monitoring credentials:", type(error).__name__, flush=True)
             if previous is None:
                 raise SystemExit(1) from None
         time.sleep(15)

@@ -201,8 +201,7 @@ def merger(config):
         command=["/opt/pxeye/bin/python", "-B", "-m", "pxeye.services.monitoring_merge"],
         env=[dict(name="EXTERNAL_PROFILES", value=json.dumps(config["required"]))],
         volumeMounts=[
-            dict(name=config["mount"], mountPath="/original", readOnly=True),
-            dict(name=VOLUME, mountPath="/managed", readOnly=True),
+            dict(name=VOLUME, mountPath="/inputs", readOnly=True),
             dict(name=OUTPUT, mountPath="/merged"),
         ],
         securityContext=dict(
