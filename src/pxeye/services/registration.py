@@ -345,6 +345,7 @@ def register(equipment, body, owner=None):
     else:
         if set(request) - {"device", "revision"}:
             raise ValueError("登记参数无效。")
+        sheet, signer, allowed = "", None, None
         values = [(1, request.get("device"), "")]
     revision = request.get("revision", "")
     if not isinstance(revision, str):
