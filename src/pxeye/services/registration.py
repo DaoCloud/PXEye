@@ -137,9 +137,11 @@ def read_serial(equipment, body):
         raise ValueError("控制器返回的序列号与填写值不一致，请核对。")
     result = {"serial": normalize(dict(row, serial=identity["serial"]))["serial"]}
     if row["kind"] in ("switch", "power_shelf"):
-        result["macs"] = identity.get("manager_macs", [])
-        if row["bmc_mac"] and result["macs"] and row["bmc_mac"] not in result["macs"]:
-            raise ValueError("设备返回的控制器 MAC 与填写值不一致，请核对。")
+        interfaces = identity.get("manager_interfaces", [])
+        matches = [nic for nic in interfaces if row["bmc_ip"] in nic["ips"]]
+        result["interfaces"] = interfaces
+        result["macs"] = sorted({nic["mac"] for nic in interfaces})
+        result["matched_mac"] = matches[0]["mac"] if len(matches) == 1 else ""
     return result
 
 

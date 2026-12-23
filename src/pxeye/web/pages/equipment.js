@@ -639,6 +639,32 @@ const registrationTemplate = "/api/equipment/registration-template";
 const registrationNote =
   '<div class="live-note">保存和导入仅登记资料，不连接设备、不下发地址、不启动装机。</div>';
 
+function controllerMacField(value, interfaces = []) {
+  if (!interfaces.length)
+    return eqText(
+      "controller-mac",
+      "控制器 MAC",
+      value,
+      'placeholder="启用监控前填写或读取"',
+    );
+  const previous = value && !interfaces.some((nic) => nic.mac === value);
+  return selectField(
+    "eq-controller-mac",
+    "控制器管理口",
+    [
+      ["", "请选择管理口（网口名称 · IPv4 · MAC）"],
+      ...(previous ? [[value, "本次未读到原 MAC · " + value]] : []),
+      ...interfaces.map(({ name, ips, mac }) => [
+        mac,
+        [name || "未命名网口", ips.join("、") || "未报告 IPv4", mac].join(
+          " · ",
+        ),
+      ]),
+    ],
+    value,
+  );
+}
+
 function registrationDialog(d, initial = {}) {
   const r = d?.registration || initial;
   const discoveryRegistration = Boolean(d?.discovery_registration);
@@ -672,13 +698,7 @@ function registrationDialog(d, initial = {}) {
         'placeholder="已有的主机 IPv4"',
       ) +
       eqText("rack", "机柜", r.rack_id) +
-      eqText(
-        "controller-mac",
-        "控制器 MAC",
-        r.bmc_mac,
-        'placeholder="启用监控前填写或读取" list="controller-macs"',
-      ) +
-      '<datalist id="controller-macs"></datalist>' +
+      controllerMacField(r.bmc_mac) +
       '</div><details class="subsection"><summary>控制器凭据（' +
       (r.credential_present ? "已保存，留空保留" : "选填") +
       '）</summary><div class="live-editor-grid">' +
@@ -706,8 +726,10 @@ function registrationDialog(d, initial = {}) {
     $("#eq-read-identity").style.display = supported || !r.serial ? "" : "none";
   };
   const clearLookup = () => {
-    $("#eq-controller-mac").value = "";
-    $("#controller-macs").innerHTML = "";
+    const mac = $("#eq-controller-mac");
+    if (mac.tagName === "SELECT")
+      mac.closest("label").outerHTML = controllerMacField("");
+    else mac.value = "";
     if (
       !r.serial &&
       state.wizard?.readSerial &&
@@ -804,7 +826,7 @@ async function registrationReadSerial() {
   $("#resource-error").textContent = "";
   if (!w.registration.credential_present && !request.device.password)
     $("#eq-password").closest("details").open = true;
-  const { serial, macs } = await api(
+  const { serial, interfaces, matched_mac } = await api(
     "/api/equipment/registration-serial",
     request,
   );
@@ -813,18 +835,35 @@ async function registrationReadSerial() {
     throw Error("登记信息已变化，请重新读取。");
   w.readSerial = serial;
   $("#eq-serial").value = serial;
-  if (macs) {
-    $("#controller-macs").innerHTML = macs
-      .map((m) => `<option value="${esc(m)}"></option>`)
-      .join("");
-    if (macs.length === 1) $("#eq-controller-mac").value = macs[0];
-    if (!$("#eq-controller-mac").value) {
-      $("#eq-controller-mac").focus();
+  if (interfaces) {
+    const current = request.device.bmc_mac
+      .trim()
+      .toLowerCase()
+      .replaceAll("-", ":");
+    $("#eq-controller-mac").closest("label").outerHTML = controllerMacField(
+      matched_mac || current,
+      matched_mac ? [] : interfaces,
+    );
+    if (matched_mac) {
       return toast(
-        macs.length
-          ? "读取到多个 MAC，请选择控制器管理口。"
-          : "已读取序列号，请手动填写控制器 MAC。",
+        current && current !== matched_mac
+          ? "已按控制器 IP 更新 MAC，请核对后保存。"
+          : "已读取设备信息并按控制器 IP 匹配管理口。",
       );
+    }
+    const field = $("#eq-controller-mac");
+    if (interfaces.length) {
+      field.closest("label").style.gridColumn = "1 / -1";
+      field.focus();
+      return toast(
+        current && !interfaces.some((nic) => nic.mac === current)
+          ? "原 MAC 不在本次读取结果中，请核对并选择管理口。"
+          : "无法按控制器 IP 唯一匹配，请确认管理口。",
+      );
+    }
+    if (!field.value) {
+      field.focus();
+      return toast("已读取序列号，请手动填写控制器 MAC。");
     }
   }
   toast("已读取设备信息，保存后生效");
