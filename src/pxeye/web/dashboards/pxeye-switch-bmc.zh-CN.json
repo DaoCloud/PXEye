@@ -18,8 +18,8 @@
     }
   ],
   "uid": "pxeye-switch-bmc-zh",
-  "title": "PXEye - 交换机 BMC 健康",
-  "description": "交换机 BMC 的 Redfish 传感器看板（通用，不含站点信息）。范围仅限 BMC Redfish 传感器，当前仅有 5 类传感器：交换芯片 0/1 功率、BMC 温度、交换芯片 0/1 温度；不含 交换机操作系统或链路指标，也不含电源框、电源模块、管理控制器、机框面板。图上虚线与颜色为第一版建议阈值（BMC 温度 70/80℃，交换芯片温度 70/85℃，单颗功率 300/400W，总功率 600/800W），需校准，仅用于可视化，不是告警规则。",
+  "title": "PXEye - NVSwitch 硬件监控",
+  "description": "按机柜和 BMC 地址查看 NVSwitch 交换芯片功率、温度及采集状态。",
   "tags": [
     "pxeye",
     "hardware",
@@ -29,7 +29,7 @@
     "中文"
   ],
   "schemaVersion": 42,
-  "version": 1,
+  "version": 2,
   "editable": true,
   "graphTooltip": 1,
   "time": {
@@ -53,133 +53,169 @@
           "uid": "${DS_PROMETHEUS}"
         },
         "query": {
-          "query": "label_values(carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\".*NVSwitch_[01]_Power_0\"}, rack_id)",
+          "query": "label_values(carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}, rack_id)",
           "refId": "v"
         },
-        "definition": "label_values(carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\".*NVSwitch_[01]_Power_0\"}, rack_id)",
+        "definition": "label_values(carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}, rack_id)",
         "refresh": 2,
         "sort": 1,
         "includeAll": true,
         "multi": true,
-        "allValue": ".*",
+        "allValue": null,
         "current": {},
         "options": [],
         "hide": 0,
-        "description": "按机柜 ID 过滤，支持多选"
+        "description": "选择机柜。"
       },
       {
         "name": "endpoint_ip",
-        "label": "端点 IP",
+        "label": "BMC 地址",
         "type": "query",
         "datasource": {
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
         "query": {
-          "query": "label_values(carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\".*NVSwitch_[01]_Power_0\",rack_id=~\"$rack_id\"}, endpoint_ip)",
+          "query": "label_values(carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}, endpoint_ip)",
           "refId": "v"
         },
-        "definition": "label_values(carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\".*NVSwitch_[01]_Power_0\",rack_id=~\"$rack_id\"}, endpoint_ip)",
+        "definition": "label_values(carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}, endpoint_ip)",
         "refresh": 2,
         "sort": 1,
         "includeAll": true,
         "multi": true,
-        "allValue": ".*",
+        "allValue": null,
         "current": {},
         "options": [],
         "hide": 0,
-        "description": "按 BMC 端点 IP 过滤，随机柜选择联动"
+        "description": "选择机柜内的 BMC 地址。"
       }
     ]
   },
   "panels": [
     {
+      "id": 125,
+      "type": "row",
+      "title": "运行概览",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 140,
+      "type": "stat",
+      "title": "时段内上报的NVSwitch",
+      "description": "所选时段内至少上报过一次的设备数量。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "count(group by (rack_id, endpoint_key) (present_over_time(carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}[$__range])))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "无数据"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
       "id": 1,
       "type": "stat",
-      "title": "遥测端点数（所选）",
-      "description": "按所选机柜/端点，统计存在交换芯片功率传感器的不同 BMC 端点 IP 数。",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 0,
-        "w": 6,
-        "h": 4
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "count(count by (endpoint_ip) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[01]_Power_0\"}))",
-          "legendFormat": "端点数",
-          "refId": "A",
-          "range": true,
-          "instant": false
-        }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "area",
-        "textMode": "auto",
-        "justifyMode": "auto",
-        "orientation": "auto"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "无数据"
-        },
-        "overrides": []
-      }
-    },
-    {
-      "id": 2,
-      "type": "stat",
-      "title": "运行时全局活跃端点（全局）",
-      "description": "carbide_hardware_health_active_endpoints，为健康采集器全局指标，不随机柜/端点变量过滤，包含其他类型设备。",
+      "title": "当前上报的NVSwitch",
+      "description": "按当前交换芯片功率统计设备数量。",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
       "gridPos": {
         "x": 6,
-        "y": 0,
+        "y": 1,
         "w": 6,
         "h": 4
       },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max(carbide_hardware_health_active_endpoints)",
-          "legendFormat": "活跃端点",
-          "refId": "A",
-          "range": true,
-          "instant": false
+          "expr": "count(group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
         }
       ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "无数据"
+        },
+        "overrides": []
+      },
       "options": {
         "reduceOptions": {
           "calcs": [
@@ -189,56 +225,59 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
-        "textMode": "auto",
-        "justifyMode": "auto",
-        "orientation": "auto"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "无数据"
-        },
-        "overrides": []
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
       }
     },
     {
-      "id": 3,
+      "id": 149,
       "type": "stat",
-      "title": "传感器采集失败数（所选时间范围）",
-      "description": "sensor_collector 的 fetch_failures_total 在所选时间范围内的增量，按机柜过滤；该指标无端点 IP 标签。",
+      "title": "未记录采集失败的设备",
+      "description": "所选时段内传感器读取失败计数未增加，且有足够样本的当前设备。",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
       "gridPos": {
         "x": 12,
-        "y": 0,
+        "y": 1,
         "w": 6,
         "h": 4
       },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(increase(carbide_hardware_health_collector_fetch_failures_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__range]))",
-          "legendFormat": "失败数",
-          "refId": "A",
-          "range": true,
-          "instant": false
+          "expr": "sum((max by (rack_id, endpoint_key) (increase(carbide_hardware_health_collector_fetch_failures_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__range]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))) == bool 0)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
         }
       ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "无数据"
+        },
+        "overrides": []
+      },
       "options": {
         "reduceOptions": {
           "calcs": [
@@ -248,65 +287,63 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
-        "textMode": "auto",
-        "justifyMode": "auto",
-        "orientation": "auto"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 1
-              },
-              {
-                "color": "red",
-                "value": 10
-              }
-            ]
-          },
-          "noValue": "无数据",
-          "decimals": 0
-        },
-        "overrides": []
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
       }
     },
     {
-      "id": 4,
+      "id": 141,
       "type": "stat",
-      "title": "传感器采集刷新数（所选时间范围）",
-      "description": "sensor_collector 的 refresh_total 在所选时间范围内的增量，用于确认采集仍在进行。",
+      "title": "发生采集失败的设备",
+      "description": "当前上报的设备中，所选时段内出现过传感器读取失败的设备数量。",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
       "gridPos": {
         "x": 18,
-        "y": 0,
+        "y": 1,
         "w": 6,
         "h": 4
       },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(increase(carbide_hardware_health_collector_refresh_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__range]))",
-          "legendFormat": "刷新数",
-          "refId": "A",
-          "range": true,
-          "instant": false
+          "expr": "sum((max by (rack_id, endpoint_key) (increase(carbide_hardware_health_collector_fetch_failures_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__range]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))) > bool 0)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
         }
       ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              },
+              {
+                "value": 1,
+                "color": "orange"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "无数据"
+        },
+        "overrides": []
+      },
       "options": {
         "reduceOptions": {
           "calcs": [
@@ -316,71 +353,40 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
-        "textMode": "auto",
-        "justifyMode": "auto",
-        "orientation": "auto"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "无数据",
-          "decimals": 0
-        },
-        "overrides": []
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
       }
     },
     {
-      "id": 5,
+      "id": 145,
       "type": "stat",
-      "title": "BMC 总功率（交换芯片 0 + 1）",
-      "description": "每个端点两颗交换芯片功率之和。（第一版建议阈值，需现场校准，仅用于可视化，不是告警规则）：600W 黄 / 800W 红。",
+      "title": "交换芯片合计功率",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
       "gridPos": {
         "x": 0,
-        "y": 4,
+        "y": 5,
         "w": 6,
         "h": 4
       },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (endpoint_ip) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[01]_Power_0\"})",
-          "legendFormat": "{{endpoint_ip}}",
-          "refId": "A",
-          "range": true,
-          "instant": false
+          "expr": "sum(sum by (endpoint_ip) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
         }
       ],
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "area",
-        "textMode": "auto",
-        "justifyMode": "auto",
-        "orientation": "auto"
-      },
       "fieldConfig": {
         "defaults": {
           "unit": "watt",
@@ -388,52 +394,80 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 600
-              },
-              {
-                "color": "red",
-                "value": 800
+                "value": null,
+                "color": "blue"
               }
             ]
+          },
+          "color": {
+            "mode": "thresholds"
           },
           "noValue": "无数据"
         },
         "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
       }
     },
     {
-      "id": 6,
+      "id": 146,
       "type": "stat",
       "title": "交换芯片最高温度",
-      "description": "每个端点交换芯片 0/1 温度的较大值。（第一版建议阈值，需现场校准，仅用于可视化，不是告警规则）：70℃ 黄 / 85℃ 红。",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
       "gridPos": {
         "x": 6,
-        "y": 4,
+        "y": 5,
         "w": 6,
         "h": 4
       },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (endpoint_ip) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[01]_TEMP_0\"})",
-          "legendFormat": "{{endpoint_ip}}",
-          "refId": "A",
-          "range": true,
-          "instant": false
+          "expr": "max(max by (endpoint_ip) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_TEMP_0\"}))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
         }
       ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "无数据"
+        },
+        "overrides": []
+      },
       "options": {
         "reduceOptions": {
           "calcs": [
@@ -443,64 +477,59 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
-        "textMode": "auto",
-        "justifyMode": "auto",
-        "orientation": "auto"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "celsius",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 70
-              },
-              {
-                "color": "red",
-                "value": 85
-              }
-            ]
-          },
-          "noValue": "无数据"
-        },
-        "overrides": []
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
       }
     },
     {
-      "id": 7,
+      "id": 147,
       "type": "stat",
-      "title": "BMC 温度",
-      "description": "BMC_TEMP 传感器。（第一版建议阈值，需现场校准，仅用于可视化，不是告警规则）：70℃ 黄 / 80℃ 红。",
+      "title": "BMC 最高温度",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
       "gridPos": {
         "x": 12,
-        "y": 4,
+        "y": 5,
         "w": 6,
         "h": 4
       },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (endpoint_ip) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=\"BMC_TEMP\"})",
-          "legendFormat": "{{endpoint_ip}}",
-          "refId": "A",
-          "range": true,
-          "instant": false
+          "expr": "max(max by (endpoint_ip) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=\"BMC_TEMP\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"})))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
         }
       ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "无数据"
+        },
+        "overrides": []
+      },
       "options": {
         "reduceOptions": {
           "calcs": [
@@ -510,64 +539,59 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
-        "textMode": "auto",
-        "justifyMode": "auto",
-        "orientation": "auto"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "celsius",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 70
-              },
-              {
-                "color": "red",
-                "value": 80
-              }
-            ]
-          },
-          "noValue": "无数据"
-        },
-        "overrides": []
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
       }
     },
     {
-      "id": 8,
+      "id": 142,
       "type": "stat",
-      "title": "温差（交换芯片最高 - BMC）",
-      "description": "交换芯片最高温度减 BMC 温度，仅用于观察，不设阈值。",
+      "title": "最近遥测样本时间",
+      "description": "所选设备中最新的 Prometheus 样本时间，无法据此判断每台设备的采集时间。",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
       "gridPos": {
         "x": 18,
-        "y": 4,
+        "y": 5,
         "w": 6,
         "h": 4
       },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (endpoint_ip) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[01]_TEMP_0\"}) - on (endpoint_ip) max by (endpoint_ip) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=\"BMC_TEMP\"})",
-          "legendFormat": "{{endpoint_ip}}",
-          "refId": "A",
-          "range": true,
-          "instant": false
+          "expr": "max(timestamp(carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"})) * 1000",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
         }
       ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsLocal",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "无数据"
+        },
+        "overrides": []
+      },
       "options": {
         "reduceOptions": {
           "calcs": [
@@ -577,360 +601,23 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
-        "textMode": "auto",
-        "justifyMode": "auto",
-        "orientation": "auto"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "celsius",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "无数据",
-          "decimals": 1
-        },
-        "overrides": []
-      }
-    },
-    {
-      "id": 9,
-      "type": "timeseries",
-      "title": "交换芯片 0 / 1 功率",
-      "description": "每颗交换芯片功率，虚线为每颗 300W 黄 / 400W 红（第一版建议阈值，需现场校准，仅用于可视化，不是告警规则）。",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 8,
-        "w": 12,
-        "h": 8
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "max by (endpoint_ip, sensor_name) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[01]_Power_0\"})",
-          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
-          "refId": "A",
-          "range": true,
-          "instant": false
-        }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "watt",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "spanNulls": false,
-            "thresholdsStyle": {
-              "mode": "dashed"
-            }
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 300
-              },
-              {
-                "color": "red",
-                "value": 400
-              }
-            ]
-          },
-          "noValue": "无数据"
-        },
-        "overrides": []
-      }
-    },
-    {
-      "id": 10,
-      "type": "timeseries",
-      "title": "BMC 总功率趋势",
-      "description": "两颗交换芯片功率之和，虚线为 600W 黄 / 800W 红（第一版建议阈值，需现场校准，仅用于可视化，不是告警规则）。",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 8,
-        "w": 12,
-        "h": 8
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "sum by (endpoint_ip) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[01]_Power_0\"})",
-          "legendFormat": "{{endpoint_ip}} 总功率",
-          "refId": "A",
-          "range": true,
-          "instant": false
-        }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "watt",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "spanNulls": false,
-            "thresholdsStyle": {
-              "mode": "dashed"
-            }
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 600
-              },
-              {
-                "color": "red",
-                "value": 800
-              }
-            ]
-          },
-          "noValue": "无数据"
-        },
-        "overrides": []
-      }
-    },
-    {
-      "id": 11,
-      "type": "timeseries",
-      "title": "BMC 与交换芯片 0 / 1 温度",
-      "description": "BMC_TEMP 与交换芯片 0/1 温度传感器。虚线为交换芯片 70/85℃ 参考线（BMC 为 70/80℃）（第一版建议阈值，需现场校准，仅用于可视化，不是告警规则）。",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 16,
-        "w": 12,
-        "h": 8
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "max by (endpoint_ip, sensor_name) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=\"BMC_TEMP\"})",
-          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
-          "refId": "A",
-          "range": true,
-          "instant": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "max by (endpoint_ip, sensor_name) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[01]_TEMP_0\"})",
-          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
-          "refId": "B",
-          "range": true,
-          "instant": false
-        }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "celsius",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "spanNulls": false,
-            "thresholdsStyle": {
-              "mode": "dashed"
-            }
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 70
-              },
-              {
-                "color": "red",
-                "value": 85
-              }
-            ]
-          },
-          "noValue": "无数据"
-        },
-        "overrides": []
-      }
-    },
-    {
-      "id": 12,
-      "type": "timeseries",
-      "title": "传感器采集失败与刷新速率",
-      "description": "sensor_collector 的失败与刷新增量（按机柜，无端点 IP 标签）。",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 16,
-        "w": 12,
-        "h": 8
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "sum by (rack_id) (increase(carbide_hardware_health_collector_fetch_failures_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__rate_interval]))",
-          "legendFormat": "{{rack_id}} 失败",
-          "refId": "A",
-          "range": true,
-          "instant": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "expr": "sum by (rack_id) (increase(carbide_hardware_health_collector_refresh_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__rate_interval]))",
-          "legendFormat": "{{rack_id}} 刷新",
-          "refId": "B",
-          "range": true,
-          "instant": false
-        }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "spanNulls": false
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "无数据"
-        },
-        "overrides": []
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
       }
     },
     {
       "id": 13,
       "type": "table",
-      "title": "端点明细（当前值）",
-      "description": "每个 BMC 端点的当前值：总功率、单颗最大功率、交换芯片最高温度、BMC 温度；序列号与机柜来自指标标签。（第一版建议阈值，需现场校准，仅用于可视化，不是告警规则）。",
+      "title": "设备实时数据",
+      "description": "合计功率仅包括交换芯片。",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 9,
         "w": 24,
         "h": 8
       },
@@ -940,7 +627,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (endpoint_ip, rack_id, serial_number) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[01]_Power_0\"})",
+          "expr": "sum by (endpoint_ip, rack_id) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"})",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -952,7 +639,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (endpoint_ip, rack_id, serial_number) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[01]_TEMP_0\"})",
+          "expr": "max by (endpoint_ip, rack_id) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_TEMP_0\"})",
           "legendFormat": "",
           "refId": "B",
           "instant": true,
@@ -964,7 +651,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (endpoint_ip, rack_id, serial_number) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=\"BMC_TEMP\"})",
+          "expr": "max by (endpoint_ip, rack_id) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=\"BMC_TEMP\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))",
           "legendFormat": "",
           "refId": "C",
           "instant": true,
@@ -976,9 +663,21 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (endpoint_ip, rack_id, serial_number) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[01]_Power_0\"})",
+          "expr": "max by (endpoint_ip, rack_id) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"})",
           "legendFormat": "",
           "refId": "D",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (endpoint_ip, rack_id) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_TEMP_0\"}) - on (endpoint_ip, rack_id) max by (endpoint_ip, rack_id) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=\"BMC_TEMP\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))",
+          "legendFormat": "",
+          "refId": "E",
           "instant": true,
           "range": false,
           "format": "table"
@@ -997,17 +696,16 @@
             },
             "renameByName": {
               "endpoint_ip": "端点 IP",
-              "rack_id": "机柜",
-              "serial_number": "序列号"
+              "rack_id": "机柜"
             },
             "indexByName": {
               "endpoint_ip": 0,
               "rack_id": 1,
-              "serial_number": 2,
-              "Value #A": 3,
-              "Value #D": 4,
-              "Value #B": 5,
-              "Value #C": 6
+              "Value #A": 2,
+              "Value #D": 3,
+              "Value #B": 4,
+              "Value #C": 5,
+              "Value #E": 6
             }
           }
         }
@@ -1065,22 +763,6 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "序列号"
-            },
-            "properties": [
-              {
-                "id": "custom.align",
-                "value": "left"
-              },
-              {
-                "id": "custom.width",
-                "value": 180
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
               "options": "Value #A"
             },
             "properties": [
@@ -1091,32 +773,6 @@
               {
                 "id": "unit",
                 "value": "watt"
-              },
-              {
-                "id": "thresholds",
-                "value": {
-                  "mode": "absolute",
-                  "steps": [
-                    {
-                      "color": "green",
-                      "value": null
-                    },
-                    {
-                      "color": "yellow",
-                      "value": 600
-                    },
-                    {
-                      "color": "red",
-                      "value": 800
-                    }
-                  ]
-                }
-              },
-              {
-                "id": "custom.cellOptions",
-                "value": {
-                  "type": "color-text"
-                }
               },
               {
                 "id": "custom.align",
@@ -1143,32 +799,6 @@
                 "value": "watt"
               },
               {
-                "id": "thresholds",
-                "value": {
-                  "mode": "absolute",
-                  "steps": [
-                    {
-                      "color": "green",
-                      "value": null
-                    },
-                    {
-                      "color": "yellow",
-                      "value": 300
-                    },
-                    {
-                      "color": "red",
-                      "value": 400
-                    }
-                  ]
-                }
-              },
-              {
-                "id": "custom.cellOptions",
-                "value": {
-                  "type": "color-text"
-                }
-              },
-              {
                 "id": "custom.align",
                 "value": "right"
               },
@@ -1191,32 +821,6 @@
               {
                 "id": "unit",
                 "value": "celsius"
-              },
-              {
-                "id": "thresholds",
-                "value": {
-                  "mode": "absolute",
-                  "steps": [
-                    {
-                      "color": "green",
-                      "value": null
-                    },
-                    {
-                      "color": "yellow",
-                      "value": 70
-                    },
-                    {
-                      "color": "red",
-                      "value": 85
-                    }
-                  ]
-                }
-              },
-              {
-                "id": "custom.cellOptions",
-                "value": {
-                  "type": "color-text"
-                }
               },
               {
                 "id": "custom.align",
@@ -1243,32 +847,6 @@
                 "value": "celsius"
               },
               {
-                "id": "thresholds",
-                "value": {
-                  "mode": "absolute",
-                  "steps": [
-                    {
-                      "color": "green",
-                      "value": null
-                    },
-                    {
-                      "color": "yellow",
-                      "value": 70
-                    },
-                    {
-                      "color": "red",
-                      "value": 80
-                    }
-                  ]
-                }
-              },
-              {
-                "id": "custom.cellOptions",
-                "value": {
-                  "type": "color-text"
-                }
-              },
-              {
                 "id": "custom.align",
                 "value": "right"
               },
@@ -1277,9 +855,736 @@
                 "value": 110
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #E"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "芯片与 BMC 温差"
+              },
+              {
+                "id": "unit",
+                "value": "celsius"
+              }
+            ]
           }
         ]
       }
+    },
+    {
+      "id": 151,
+      "type": "row",
+      "title": "功率与温度趋势",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "各设备交换芯片合计功率",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (endpoint_ip) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"})",
+          "legendFormat": "{{endpoint_ip}} 总功率",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "noValue": "无数据",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "各交换芯片功率",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 18,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (endpoint_ip, sensor_name) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"})",
+          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "noValue": "无数据",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "BMC 与交换芯片温度",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (endpoint_ip, sensor_name) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=\"BMC_TEMP\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))",
+          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
+          "refId": "A",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (endpoint_ip, sensor_name) (carbide_hardware_health_hw_sensor_temperature_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_TEMP_0\"})",
+          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
+          "refId": "B",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "noValue": "无数据",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 150,
+      "type": "row",
+      "title": "采集服务诊断",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 101,
+          "type": "stat",
+          "title": "端点发现与分配（全局）",
+          "description": "包含所有设备类型，不受筛选条件影响。发现数和分配数分别统计。",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 35,
+            "w": 6,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "max by (status) (carbide_hardware_health_discovery_endpoints{status=\"discovered\"}) or sum by (status) (carbide_hardware_health_discovery_endpoints{status=\"sharded\"})",
+              "legendFormat": "{{status}}",
+              "editorMode": "code",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "blue"
+                  }
+                ]
+              },
+              "color": {
+                "mode": "thresholds"
+              },
+              "noValue": "无数据"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 102,
+          "type": "stat",
+          "title": "各采集器监控对象数",
+          "description": "按采集器汇总所选设备最近上报的对象数量。",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 6,
+            "y": 35,
+            "w": 6,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (collector_type) (carbide_hardware_health_monitored_entities{rack_id=~\"$rack_id\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))",
+              "legendFormat": "{{collector_type}}",
+              "editorMode": "code",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "blue"
+                  }
+                ]
+              },
+              "color": {
+                "mode": "thresholds"
+              },
+              "noValue": "无数据"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 3,
+          "type": "stat",
+          "title": "传感器读取失败次数",
+          "description": "所选时段内的估算增量。",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 35,
+            "w": 6,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum(increase(carbide_hardware_health_collector_fetch_failures_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__range]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))",
+              "legendFormat": "",
+              "editorMode": "code",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "blue"
+                  }
+                ]
+              },
+              "color": {
+                "mode": "thresholds"
+              },
+              "noValue": "无数据"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "传感器刷新次数",
+          "description": "所选时段内的估算增量。",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 18,
+            "y": 35,
+            "w": 6,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum(increase(carbide_hardware_health_collector_refresh_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__range]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))",
+              "legendFormat": "",
+              "editorMode": "code",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "blue"
+                  }
+                ]
+              },
+              "color": {
+                "mode": "thresholds"
+              },
+              "noValue": "无数据"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 103,
+          "type": "timeseries",
+          "title": "采集器刷新速率",
+          "description": "按采集器统计所选设备。",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 39,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (collector_type) (rate(carbide_hardware_health_collector_refresh_total{rack_id=~\"$rack_id\"}[$__rate_interval]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))",
+              "legendFormat": "{{collector_type}}",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "custom": {
+                "lineWidth": 1,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false
+              },
+              "noValue": "无数据",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 104,
+          "type": "timeseries",
+          "title": "采集循环耗时 P95",
+          "description": "按采集器统计所选设备。",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 39,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "histogram_quantile(0.95, sum by (le, collector_type) (rate(carbide_hardware_health_collector_iteration_seconds_bucket{rack_id=~\"$rack_id\"}[$__rate_interval]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"})))",
+              "legendFormat": "{{collector_type}}",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "lineWidth": 1,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false
+              },
+              "noValue": "无数据",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 105,
+          "type": "timeseries",
+          "title": "组件耗时 P95（全局）",
+          "description": "包含全部设备和组件，不受筛选条件影响。",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 47,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "histogram_quantile(0.95, sum by (le, component_kind, component_name) (rate(carbide_hardware_health_component_duration_seconds_bucket[$__rate_interval])))",
+              "legendFormat": "{{component_kind}} / {{component_name}}",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "lineWidth": 1,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false
+              },
+              "noValue": "无数据",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 12,
+          "type": "timeseries",
+          "title": "传感器读取失败与刷新速率",
+          "description": "",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 47,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (rack_id) (rate(carbide_hardware_health_collector_fetch_failures_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__rate_interval]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))",
+              "legendFormat": "{{rack_id}} 失败",
+              "refId": "A",
+              "range": true,
+              "instant": false
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (rack_id) (rate(carbide_hardware_health_collector_refresh_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__rate_interval]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_sensor_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",sensor_name=~\".*NVSwitch_[0-9]+_Power_0\"}))",
+              "legendFormat": "{{rack_id}} 刷新",
+              "refId": "B",
+              "range": true,
+              "instant": false
+            }
+          ],
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false
+              },
+              "noValue": "无数据",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          }
+        }
+      ]
     }
   ],
   "id": null
