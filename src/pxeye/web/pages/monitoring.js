@@ -504,12 +504,12 @@ async function monPreview(mode, id) {
     .sort((a, b) => Number(!!b.problem) - Number(!!a.problem))
     .map(
       (r) =>
-        `<tr><td>${esc(r.serial || "未填写")}</td><td>${esc(r.ip || "—")}</td><td>${r.problem ? badge("跳过", "amber") + " " + esc(r.problem) : badge(r.external ? "已匹配外部端点" : mode === "disable" ? "移除" : r.sync ? "同步" : "新增", "green")}</td><td>${r.problem ? button("核对信息", "mon-fix", false, eqAttr(r.id)) : ""}</td></tr>`,
+        `<tr><td>${esc(r.serial || "未填写")}</td><td>${esc(r.ip || "—")}</td><td>${r.problem ? badge("跳过", "amber") + " " + esc(r.problem) : r.rack_override ? badge("已覆盖机柜", "blue") + " " + esc(r.rack_override.from || "未填写") + " → " + esc(r.rack_override.to || "未填写") : badge(r.external ? "已匹配外部端点" : mode === "disable" ? "移除" : r.sync ? "同步" : "新增", "green")}</td><td>${r.problem ? button("核对信息", "mon-fix", false, eqAttr(r.id)) : ""}</td></tr>`,
     );
   const note = check.restore
     ? "停用最后一台由 PXEye 管理的设备将恢复原配置，保留外部端点。"
     : check.coexist
-      ? "保留外部端点和原凭据，采集 Pod 将在内存中合并两份凭据。已匹配的端点仅关联到列表。"
+      ? "保留外部端点和原凭据。身份一致时允许覆盖机柜信息，凭据和其他端点字段保持不变。"
       : check.first
         ? monFirst
         : "";

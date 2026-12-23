@@ -1218,7 +1218,7 @@ class HardwareMonitoring:
     def _apply_current(self, actor, bindings=None, deployment=None, external=None, merge=None):
         values = self._require_enabled()
         endpoints, errors = normalize_endpoints(self.state["endpoints"])
-        if not endpoints:
+        if not endpoints and not (merge and "rack_overrides" in merge):
             raise ValueError("端点为空，无法下发；如需停止监控请使用“停用监控”。")
         secret, profiles = self._read_secret(values)
         if secret is None:
@@ -1240,11 +1240,20 @@ class HardwareMonitoring:
         if live:
             if bindings is None:
                 raise ValueError("已有外部端点，请从纳管设备启用监控。")
-            config = check_merge(self, live, endpoints, profiles)
+            previous_merge = self.state.get("applied", {}).get("merge") or {}
+            config = check_merge(
+                self,
+                live,
+                endpoints,
+                profiles,
+                previous_merge.get("rack_overrides", {}),
+            )
             if external and (external != live or config != merge):
                 raise MonitoringConflict("已有配置已变化，请重新预览。")
             merge = config
-            env[ENV_ENDPOINTS] = combined_array(live, endpoints)
+            env[ENV_ENDPOINTS] = combined_array(
+                live, endpoints, (merge or {}).get("rack_overrides", {})
+            )
         if not (self.state.get("applied") or {}).get("env_hash"):
             self.state["baseline"] = self._snapshot(deployment, values)
             self._save()

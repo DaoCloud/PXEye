@@ -178,6 +178,9 @@ def selection(service, body, actor, commit):
     if mode == "enable" and links and any(not match(link, external) for link in links.values()):
         raise MonitoringConflict("已关联的外部监控端点发生变化，请先核对原配置。")
     original = external["endpoints"] if external else {}
+    rack_overrides = dict(
+        ((service.state.get("applied") or {}).get("merge") or {}).get("rack_overrides", {})
+    )
     changes, updates = [], {}
     retained = len(current) + len(original)
     for key in keys:
@@ -249,7 +252,15 @@ def selection(service, body, actor, commit):
             elif any(k != ident and v["ip"] == ip for k, v in links.items()):
                 change["problem"] = "外部端点已关联其他设备"
             else:
+                old_rack = existing.get("rack_id", "")
+                new_rack = endpoint.get("rack_id", "")
+                if old_rack != new_rack:
+                    rack_overrides[ip] = new_rack
+                    change["rack_override"] = {"from": old_rack, "to": new_rack}
+                else:
+                    rack_overrides.pop(ip, None)
                 links[ident] = dict(existing, id=ident, external=True, binding=binding)
+                links[ident]["rack_id"] = endpoint.get("rack_id", "")
                 change["external"] = True
                 retained -= 1
             continue
@@ -283,7 +294,9 @@ def selection(service, body, actor, commit):
     endpoints, errors = normalize_endpoints(list(desired.values()))
     if errors:
         raise ValueError(errors[0]["message"])
-    local_only = all(row.get("external") for row in accepted)
+    local_only = all(row.get("external") for row in accepted) and not any(
+        row.get("rack_override") for row in accepted
+    )
     if not local_only:
         if not external and not applied.get("env_hash"):
             guard(service, values, deployment)
@@ -312,7 +325,9 @@ def selection(service, body, actor, commit):
     merged.update(updates)
     merge = None
     if endpoints and not local_only:
-        merge = check_merge(service, external, endpoints, merged)
+        merge = check_merge(service, external, endpoints, merged, rack_overrides)
+    elif external and not local_only:
+        merge = check_merge(service, external, [], merged, rack_overrides)
     if not local_only and any(
         not (
             merged.get(e["credentials_profile"], {}).get("username")
@@ -333,6 +348,7 @@ def selection(service, body, actor, commit):
                 changes,
                 bindings,
                 endpoints,
+                rack_overrides,
                 updates,
                 links,
                 merge,
@@ -373,7 +389,7 @@ def selection(service, body, actor, commit):
     old = service.state["endpoints"]
     service.state["endpoints"] = endpoints
     try:
-        if not endpoints:
+        if not endpoints and not merge:
             return service.disable(
                 {"confirmation": "disable", "expected_revision": service.state["revision"]}, actor
             )

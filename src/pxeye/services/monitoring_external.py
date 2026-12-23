@@ -134,16 +134,29 @@ def source(service, values, deployment):
     )
 
 
-def combined_array(external, endpoints):
-    head = external["raw"].strip()[:-1].rstrip()
-    tail = render_endpoints(endpoints)[1:]
-    combined = head + ("" if head.endswith(",") else ",") + tail
+def combined_array(external, endpoints, rack_overrides=None):
+    rack_overrides = rack_overrides or {}
+    existing = []
+    for ip, endpoint in external["endpoints"].items():
+        row = dict(endpoint)
+        if ip in rack_overrides:
+            if rack_overrides[ip]:
+                row["rack_id"] = rack_overrides[ip]
+            else:
+                row.pop("rack_id", None)
+        existing.append(row)
+    combined = render_endpoints(existing + list(endpoints))
     # Reject ambiguous comments, delimiters or substitutions before writing either resource.
     if "$(" in combined or len(combined.encode()) >= 128000:
         raise ValueError("合并后的端点配置无法安全下发。")
     parsed = parse(combined)
-    if len(parsed) != len(external["endpoints"]) + len(endpoints) or any(
-        parsed.get(ip) != endpoint for ip, endpoint in external["endpoints"].items()
+    expected = {ip: dict(endpoint) for ip, endpoint in external["endpoints"].items()}
+    for ip, rack_id in rack_overrides.items():
+        if ip in expected:
+            expected[ip] = dict(expected[ip])
+            expected[ip]["rack_id"] = rack_id
+    if len(parsed) != len(expected) + len(endpoints) or any(
+        parsed.get(ip) != endpoint for ip, endpoint in expected.items()
     ):
         raise ValueError("合并端点校验失败。")
     return combined
@@ -160,7 +173,7 @@ def external_conflict(endpoint, external):
     return ""
 
 
-def check_merge(service, external, endpoints, managed):
+def check_merge(service, external, endpoints, managed, rack_overrides=None):
     if not external:
         return None
     original = external["endpoints"]
@@ -175,14 +188,17 @@ def check_merge(service, external, endpoints, managed):
     conflicts = [k for k, v in FIXED_ENV if external["env"].get(PREFIX + k) != v]
     if conflicts:
         raise ValueError("以下采集开关缺失或不一致，已保留原配置：" + "、".join(conflicts))
-    combined_array(external, endpoints)
+    rack_overrides = dict(rack_overrides or {})
+    combined_array(external, endpoints, rack_overrides)
     try:
         profiles(json.dumps({"profiles": managed}))
     except ValueError:
         raise ValueError("PXEye 凭据格式无法安全合并。") from None
     previous = (service.state.get("applied") or {}).get("merge")
     if previous:
-        return previous
+        result = dict(previous)
+        result["rack_overrides"] = rack_overrides
+        return result
     site = service.app.config.get("site") or {}
     name = site.get("deployment", "")
     if not K8S_NAME.fullmatch(name):
@@ -197,6 +213,7 @@ def check_merge(service, external, endpoints, managed):
         mount=external["mount"],
         secret=external["secret"],
         required=external["required"],
+        rack_overrides=rack_overrides,
     )
 
 
@@ -259,7 +276,7 @@ def check_runtime(spec, config):
 
 
 def differing_fields(endpoint, other):
-    fields = {"mac": "MAC", "serial": "序列号", "kind": "类型", "port": "端口", "rack_id": "机柜"}
+    fields = {"mac": "MAC", "serial": "序列号", "kind": "类型", "port": "端口"}
     return [label for key, label in fields.items() if endpoint[key] != other[key]]
 
 
