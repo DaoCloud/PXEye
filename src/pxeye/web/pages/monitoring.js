@@ -497,11 +497,14 @@ async function monPreview(mode, id) {
   if (state.wizard !== w) return;
   w.localOnly = check.local_only;
   w.request.token = check.token;
+  w.skipped = check.rows.filter((r) => r.problem).map((r) => r.id);
+  const count = check.rows.length - w.skipped.length;
+  const confirm = check.local_only ? "关联" : action;
   const rows = check.rows
     .sort((a, b) => Number(!!b.problem) - Number(!!a.problem))
     .map(
       (r) =>
-        `<tr><td>${esc(r.serial || "未填写")}</td><td>${esc(r.ip || "—")}</td><td>${r.problem ? esc(r.problem) : badge(r.external ? "已匹配外部端点" : mode === "disable" ? "移除" : r.sync ? "同步" : "新增", "green")}</td><td>${r.problem ? button("补充信息", "mon-fix", false, eqAttr(r.id)) : ""}</td></tr>`,
+        `<tr><td>${esc(r.serial || "未填写")}</td><td>${esc(r.ip || "—")}</td><td>${r.problem ? badge("跳过", "amber") + " " + esc(r.problem) : badge(r.external ? "已匹配外部端点" : mode === "disable" ? "移除" : r.sync ? "同步" : "新增", "green")}</td><td>${r.problem ? button("核对信息", "mon-fix", false, eqAttr(r.id)) : ""}</td></tr>`,
     );
   const note = check.restore
     ? "停用最后一台由 PXEye 管理的设备将恢复原配置，保留外部端点。"
@@ -512,18 +515,18 @@ async function monPreview(mode, id) {
         : "";
   modal(
     action + "硬件监控",
-    `已选 ${rows.length} 台，保留其余 ${check.retained} 台`,
+    `已选 ${rows.length} 台 · 可处理 ${count} 台 · 跳过 ${w.skipped.length} 台 · 保留原端点 ${check.retained} 个`,
     table(["设备序列号", "控制器地址", "检查结果", ""], rows) +
       (check.local_only
-        ? '<div class="live-note">设备信息和凭据一致。确认后仅关联到硬件监控列表，不更改采集配置或重启采集服务。</div>'
+        ? '<div class="live-note">确认后仅将匹配的设备关联到硬件监控列表，不更改采集配置或重启采集服务。</div>'
         : check.token
           ? `<div class="live-note live-warning">${note} ${check.update_notice ? esc(check.update_notice) + "不会重启设备。" : monImpact}</div>`
-          : '<div class="live-note">请先补齐设备资料，再重新启用。当前未下发任何变更。</div>') +
+          : '<div class="live-note">没有可处理的设备。请核对上方提示，已有监控和凭据保持不变。</div>') +
       eqError(),
     button("取消", "close") +
       (check.token
         ? button(
-            check.local_only ? "确认关联" : "确认" + action,
+            `确认${confirm} ${count} 台`,
             "mon-confirm",
             true,
           )
@@ -556,8 +559,12 @@ async function monSubmit() {
         },
       );
       if (state.wizard === w) close();
-      toast(response.result.message);
-      if (w.request.mode && !w.single) equipmentSetSelection([]);
+      const skipped = w.skipped || [];
+      toast(
+        (skipped.length ? `已跳过 ${skipped.length} 台。` : "") +
+          response.result.message,
+      );
+      if (w.request.mode && !w.single) equipmentSetSelection(skipped);
     });
   } finally {
     state.monBusy = false;

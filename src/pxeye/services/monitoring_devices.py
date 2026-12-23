@@ -5,7 +5,14 @@ import hmac
 import json
 
 from pxeye.common import digest
-from pxeye.services.monitoring_external import check_merge, check_runtime, match, source
+from pxeye.services.monitoring_external import (
+    check_merge,
+    check_runtime,
+    differing_fields,
+    external_conflict,
+    match,
+    source,
+)
 from pxeye.services.registration import registrations, secret_path
 from pxeye.services.monitoring import (
     ANNOTATION,
@@ -164,7 +171,15 @@ def selection(service, body, actor, commit):
     desired = dict(current)
     bindings = dict(service.state.get("bindings", {}))
     sources = device_sources(service.app, set(keys)) if mode == "enable" else {}
+    deployment = service._deployment(values)
+    guard(service, values, deployment, writing=False)
+    external = source(service, values, deployment)
+    links = dict(service.state.get("external_links", {}))
+    if mode == "enable" and links and any(not match(link, external) for link in links.values()):
+        raise MonitoringConflict("已关联的外部监控端点发生变化，请先核对原配置。")
+    original = external["endpoints"] if external else {}
     changes, updates = [], {}
+    retained = len(current) + len(original)
     for key in keys:
         ident = endpoint_id(key)
         previous = current.get(ident)
@@ -172,13 +187,14 @@ def selection(service, body, actor, commit):
             if not previous:
                 raise ValueError("所选设备未启用监控，请刷新设备列表。")
             changes.append(dict(id=key, serial=previous["serial"], ip=previous["ip"], problem=""))
+            retained -= 1
             del desired[ident]
             bindings.pop(ident, None)
             continue
         if key not in sources:
             raise ValueError("设备已变化或类型不支持，请刷新设备列表。")
         item, credential = sources[key]
-        bindings[ident] = item.get("revision") or item.get("native_revision", "")
+        binding = item.get("revision") or item.get("native_revision", "")
         ip = item["bmc_ip"]
         mac = item.get("bmc_mac", "")
         serial = item.get("serial", "")
@@ -212,60 +228,62 @@ def selection(service, body, actor, commit):
             rack_id=item.get("rack_id") or "",
             credentials_profile=profile,
         )
-        changes.append(dict(id=key, serial=serial, ip=ip, problem=problem, sync=bool(previous)))
-        desired[ident] = endpoint
-        updates[profile] = credential
-    endpoints, errors = normalize_endpoints(list(desired.values())) if desired else ([], [])
-    for error in errors:
-        invalid = next((r for r in changes if endpoint_id(r["id"]) == error["id"]), None)
-        if invalid is None:
-            raise ValueError(error["message"])
-        if not invalid["problem"]:
-            invalid["problem"] = error["message"]
-    result = dict(
-        rows=changes,
-        retained=len(current.keys() - {endpoint_id(k) for k in keys}),
-        first=not applied.get("env_hash"),
-        restore=not endpoints,
-    )
-    if any(r["problem"] for r in changes):
-        if commit:
-            raise ValueError("设备资料不完整，请重新检查。")
-        return result
-    deployment = service._deployment(values)
-    guard(service, values, deployment, writing=False)
-    external = source(service, values, deployment)
-    links = dict(service.state.get("external_links", {}))
-    if mode == "enable" and links and any(not match(link, external) for link in links.values()):
-        raise MonitoringConflict("已关联的外部监控端点发生变化，请先核对原配置。")
-    if external:
-        result["retained"] += len(external["endpoints"])
-    by_id = {e["id"]: e for e in endpoints}
-    for change in changes:
-        ident = endpoint_id(change["id"])
-        if mode != "enable":
+        change = dict(id=key, serial=serial, ip=ip, problem=problem, sync=bool(previous))
+        changes.append(change)
+        if problem:
             continue
-        endpoint = by_id[ident]
-        if external and endpoint["ip"] in external["endpoints"]:
-            existing = match(endpoint, external)
-            credential = updates[endpoint["credentials_profile"]]
-            if (
-                ident in current
-                or not existing
-                or external["profiles"][existing["credentials_profile"]] != credential
-            ):
-                raise ValueError("地址已在外部监控中使用，设备信息或凭据不一致，未修改任何端点。")
-            if any(k != ident and v["ip"] == endpoint["ip"] for k, v in links.items()):
-                raise ValueError("该外部端点已关联其他设备。")
-            links[ident] = dict(existing, id=ident, external=True, binding=bindings.pop(ident))
-            change["external"] = True
-            result["retained"] -= 1
-            del updates[endpoint["credentials_profile"]]
-            del by_id[ident]
-        elif ident in links:
-            raise ValueError("外部端点已变化，不能将其转为 PXEye 管理。")
-    endpoints = list(by_id.values())
-    local_only = all(row.get("external") for row in changes)
+        normalized, errors = normalize_endpoints([endpoint])
+        if errors:
+            change["problem"] = errors[0]["message"]
+            continue
+        endpoint = normalized[0]
+        ip = endpoint["ip"]
+        if ip in original:
+            existing = original[ip]
+            if previous or (ident in links and links[ident]["ip"] != ip):
+                change["problem"] = "该地址已由外部监控使用，保留原关联"
+            elif fields := differing_fields(endpoint, existing):
+                change["problem"] = "与外部监控的" + "、".join(fields) + "不一致"
+            elif external["profiles"][existing["credentials_profile"]] != credential:
+                change["problem"] = "与外部监控的凭据不一致"
+            elif any(k != ident and v["ip"] == ip for k, v in links.items()):
+                change["problem"] = "外部端点已关联其他设备"
+            else:
+                links[ident] = dict(existing, id=ident, external=True, binding=binding)
+                change["external"] = True
+                retained -= 1
+            continue
+        if ident in links:
+            change["problem"] = "登记地址与已关联的外部端点不一致"
+            continue
+        if external:
+            change["problem"] = external_conflict(endpoint, external)
+            if change["problem"]:
+                continue
+        # Stage only accepted rows. A failed sync keeps its live endpoint and binding.
+        if any(
+            e["id"] != ident
+            and (e["mac"] == endpoint["mac"] or (e["ip"], e["port"]) == (ip, endpoint["port"]))
+            for e in desired.values()
+        ):
+            change["problem"] = "控制器地址或 MAC 与其他监控设备重复"
+            continue
+        if previous:
+            retained -= 1
+        desired[ident] = endpoint
+        bindings[ident] = binding
+        updates[profile] = credential
+
+    accepted = [row for row in changes if not row["problem"]]
+    result = dict(rows=changes, retained=retained, first=not applied.get("env_hash"))
+    if not accepted:
+        if commit:
+            raise MonitoringConflict("没有可处理的设备，请重新预览。")
+        return result
+    endpoints, errors = normalize_endpoints(list(desired.values()))
+    if errors:
+        raise ValueError(errors[0]["message"])
+    local_only = all(row.get("external") for row in accepted)
     if not local_only:
         if not external and not applied.get("env_hash"):
             guard(service, values, deployment)
@@ -312,6 +330,7 @@ def selection(service, body, actor, commit):
                 body["expected_revision"],
                 mode,
                 keys,
+                changes,
                 bindings,
                 endpoints,
                 updates,

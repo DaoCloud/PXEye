@@ -149,6 +149,17 @@ def combined_array(external, endpoints):
     return combined
 
 
+def external_conflict(endpoint, external):
+    for existing in external["endpoints"].values():
+        if endpoint["ip"] == existing["ip"]:
+            return "控制器地址已由外部监控使用"
+        if endpoint["mac"] == existing["mac"]:
+            return "控制器 MAC 已由外部监控使用"
+        if endpoint["kind"] == existing["kind"] and endpoint["serial"] == existing["serial"]:
+            return "同类设备的序列号已由外部监控使用"
+    return ""
+
+
 def check_merge(service, external, endpoints, managed):
     if not external:
         return None
@@ -156,13 +167,9 @@ def check_merge(service, external, endpoints, managed):
     if len(original) + len(endpoints) > MAX_ENDPOINTS:
         raise ValueError(f"合并后超过 {MAX_ENDPOINTS} 个端点，请减少所选设备。")
     for endpoint in endpoints:
-        if endpoint["ip"] in original:
-            raise ValueError("控制器地址已由外部监控使用，请核对设备信息。")
-        for existing in original.values():
-            if endpoint["mac"] == existing["mac"]:
-                raise ValueError("控制器 MAC 已由外部监控使用，请核对登记地址。")
-            if endpoint["kind"] == existing["kind"] and endpoint["serial"] == existing["serial"]:
-                raise ValueError("同类设备的序列号已由外部监控使用，请核对登记信息。")
+        conflict = external_conflict(endpoint, external)
+        if conflict:
+            raise ValueError(conflict + "，请核对登记信息。")
     if managed.keys() & external["profiles"].keys():
         raise ValueError("凭据名称与外部配置冲突，未下发。")
     conflicts = [k for k, v in FIXED_ENV if external["env"].get(PREFIX + k) != v]
@@ -251,10 +258,15 @@ def check_runtime(spec, config):
         raise MonitoringConflict("凭据合并容器或原有挂载已变化，请先核对。")
 
 
+def differing_fields(endpoint, other):
+    fields = {"mac": "MAC", "serial": "序列号", "kind": "类型", "port": "端口", "rack_id": "机柜"}
+    return [label for key, label in fields.items() if endpoint[key] != other[key]]
+
+
 def match(endpoint, external):
     if not external:
         return None
     other = external["endpoints"].get(endpoint["ip"])
-    if other and all(endpoint[k] == other[k] for k in ("mac", "serial", "kind", "port", "rack_id")):
+    if other and not differing_fields(endpoint, other):
         return other
     return None
