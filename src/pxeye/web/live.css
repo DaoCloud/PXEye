@@ -64,6 +64,30 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+.modal.wide.registration-review {
+  width: min(1160px, 96vw);
+}
+.registration-review .live-table-wrap {
+  max-height: 48vh;
+  margin: 14px 0;
+}
+.registration-review .live-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.registration-review .live-table td {
+  padding: 10px 14px;
+  max-width: 220px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.registration-review .live-table td:last-child {
+  min-width: 180px;
+}
+.registration-review #eq-report {
+  margin-right: auto;
+}
 .live-table-wrap {
   overflow: auto;
   background: white;

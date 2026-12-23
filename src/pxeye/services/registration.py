@@ -1,18 +1,19 @@
 """Local equipment facts. Only a separate planning action can create executable intent."""
 
 import base64
-import csv
-import io
+import hmac
 import ipaddress
 import json
 import re
+import secrets
+import time
 import uuid
 
 from pxeye.common import atomic_json
-from pxeye.domain.workbook import interface_workbook, workbook_csv
+from pxeye.domain.workbook import interface_workbook, workbook_rows
 
 FIELDS = ("kind", "serial", "bmc_ip", "management_ip", "rack_id", "username", "password")
-HEADERS = (
+LEGACY = (
     "设备类型*",
     "序列号",
     "BMC / PMC 地址*",
@@ -21,6 +22,7 @@ HEADERS = (
     "控制器账号",
     "控制器密码",
 )
+HEADERS = (*LEGACY[:3], "BMC / PMC MAC", *LEGACY[3:])
 KINDS = {"计算服务器": "server", "NVSwitch": "switch", "电源框": "power_shelf", "DPU": "dpu"}
 
 
@@ -91,18 +93,29 @@ def include_registrations(store, items):
         key = row["serial"].casefold()
         item = existing.get((row["kind"], key))
         if item is None:
-            item = dict(
-                id="registration-" + row["record_id"],
-                ports=[],
-                status="registered",
-                kind=row["kind"],
-                serial=row["serial"],
-                rack_id=row["rack_id"],
-                name="" if key else row["bmc_ip"],
-                declaration={},
-            )
+            item = registration_item(row)
             items.append(item)
         item["registration"] = public(row)
+
+
+def registration_item(row):
+    from pxeye.services.monitoring_devices import endpoint_id
+
+    key = "registration-" + row["record_id"]
+    item = dict(
+        id=key,
+        ports=[],
+        status="registered",
+        kind=row["kind"],
+        serial=row["serial"],
+        rack_id=row["rack_id"],
+        name="" if row["serial"] else row["bmc_ip"],
+        declaration={},
+        registration=public(row),
+    )
+    if row["kind"] in ("switch", "power_shelf"):
+        item["monitoring_id"] = endpoint_id(key)
+    return item
 
 
 def secret_path(adapter, ref):
@@ -170,105 +183,210 @@ def start_plan(db, adapter, body, http):
     return body
 
 
-def register(equipment, body):
+# Bind confirmation to this session, workbook and eligible lines without storing credentials.
+_SIGNING_KEY = secrets.token_bytes(32)
+
+
+def spreadsheet(request, owner):
+    preview = request.get("preview")
+    fields = {"xlsx", "preview"} if preview else {"xlsx", "preview", "ticket"}
+    if type(preview) is not bool or set(request) != fields or not owner:
+        raise ValueError("请重新选择文件并检查。")
+    sheet, rows = workbook_rows(request["xlsx"], collect_errors=True)
+    _, headers, _ = rows[0]
+    if len(headers) > 1 and headers[1] == "序列号*":
+        headers[1] = "序列号"
+    if tuple(headers) == HEADERS:
+        keys = (*FIELDS[:3], "bmc_mac", *FIELDS[3:])
+    elif tuple(headers) == LEGACY:
+        keys = FIELDS
+    else:
+        raise ValueError("表头不匹配，请下载设备模板。")
+    if len(rows) == 1:
+        raise ValueError("请至少填写一台设备。")
+    signer = hmac.new(_SIGNING_KEY, digestmod="sha256")
+    signer.update(owner.encode() + b"\0" + request["xlsx"].encode())
+    allowed = None
+    if not preview:
+        ticket = request["ticket"]
+        if not isinstance(ticket, str) or len(ticket) > 50000:
+            raise ValueError("导入检查无效。")
+        signature, _, payload = ticket.partition(".")
+        signer.update(payload.encode())
+        if not hmac.compare_digest(signer.hexdigest().encode(), signature.encode()):
+            raise ValueError("文件或会话已变化，请重新检查。")
+        expires, numbers = json.loads(payload)
+        if expires < time.time():
+            raise ValueError("导入检查已过期，请重新检查。")
+        allowed = set(numbers)
+    return sheet, [(n, dict(zip(keys, cells)), err) for n, cells, err in rows[1:]], signer, allowed
+
+
+def identifiers(row):
+    for label, value in (
+        ("序列号", row["serial"].casefold()),
+        ("地址", row["bmc_ip"]),
+        ("地址", row["management_ip"]),
+        ("控制器 MAC", row.get("bmc_mac", "")),
+    ):
+        if value:
+            yield label, value
+
+
+def occupied_keys(db, inventory_keys, existing, revision):
+    known_serials, known_addresses = inventory_keys
+    occupied = {("序列号", s): "设备列表" for s in known_serials}
+    occupied.update({("地址", ip): "设备列表" for ip in known_addresses})
+
+    def reserve(serial, *ips, mac=""):
+        source = "设备规划 " + (serial or ips[0] or "")
+        if serial:
+            occupied["序列号", serial.casefold()] = source
+        for ip in ips:
+            if ip:
+                occupied["地址", ip] = source
+        if mac:
+            occupied["控制器 MAC", mac.lower().replace("-", ":")] = source
+
+    for entry in db.execute("SELECT data FROM device_plans"):
+        m = json.loads(entry["data"])["machine"]
+        reserve(
+            m["chassis_serial_number"],
+            m.get("bmc_ip_address"),
+            *(n.get("fixed_ip") for n in m.get("interfaces") or []),
+            mac=m.get("bmc_mac_address"),
+        )
+    for entry in db.execute("SELECT data FROM equipment_records WHERE bucket='plans'"):
+        m = json.loads(entry["data"])["declaration"]
+        reserve(
+            m.get("switch_serial_number") or m.get("shelf_serial_number"),
+            m.get("bmc_ip_address"),
+            m.get("nvos_ip_address"),
+            mac=m.get("bmc_mac_address"),
+        )
+    by_ip = {}
+    for record in existing.values():
+        if revision and record["revision"] == revision:
+            continue
+        by_ip[record["bmc_ip"]] = record
+        for key in identifiers(record):
+            occupied[key] = "已登记设备 " + record["bmc_ip"]
+    return occupied, by_ip
+
+
+def check_rows(values, old, revision, occupied, by_ip, batch, allowed):
+    results, candidates, seen = [], [], {}
+    for number, value, error in values:
+        result = {"line": number, "status": "issue", "reason": ""}
+        results.append(result)
+        if batch:
+            result.update(
+                {k: v.strip()[:128] for k, v in value.items() if k not in ("username", "password")}
+            )
+        try:
+            if error:
+                raise ValueError(error)
+            row = normalize(value)
+            if revision and (
+                not old
+                or old["kind"] != row["kind"]
+                or (old["serial"] and old["serial"] != row["serial"])
+            ):
+                raise ValueError("设备信息已变化，请刷新后重试。")
+            if row["management_ip"] == row["bmc_ip"]:
+                raise ValueError("管理地址与控制器地址相同。")
+        except ValueError as exc:
+            if not batch:
+                raise
+            result["reason"] = str(exc)
+            continue
+        credential = {k: row.pop(k) for k in ("username", "password")}
+        result.update(row, credential_present=bool(credential["password"]))
+        candidates.append((result, row, credential))
+        for key in identifiers(row):
+            seen.setdefault(key, []).append(number)
+
+    staged = []
+    for result, row, credential in candidates:
+        number = result["line"]
+        current = by_ip.get(row["bmc_ip"])
+        if batch and current and all(not v or current.get(k, "") == v for k, v in row.items()):
+            result.update(status="exists", reason="已登记，保留原资料和凭据")
+            continue
+        issues = []
+        for key in identifiers(row):
+            label, val = key
+            lines = seen[key]
+            if len(lines) > 1:
+                other = lines[0] if lines[0] != number else lines[1]
+                issues.append(f"{label} {val} 与第 {other} 行重复")
+            if key in occupied and (batch or label != "控制器 MAC"):
+                issues.append(f"{label} {val} 已被{occupied[key]}占用")
+        if issues:
+            if not batch:
+                raise ValueError("；".join(issues))
+            result["reason"] = "；".join(issues)
+            continue
+        if batch and allowed is not None and number not in allowed:
+            result["reason"] = "未在本次确认范围内，请重新检查"
+            continue
+        result["status"] = "ready"
+        staged.append((result, row, credential))
+    return results, staged
+
+
+def register(equipment, body, owner=None):
     if set(body) != {"registration"} or not isinstance(body["registration"], dict):
         raise ValueError("设备登记请求无效。")
     request = body["registration"]
     batch = "xlsx" in request
     if batch:
-        if set(request) != {"xlsx", "preview"} or type(request["preview"]) is not bool:
-            raise ValueError("请选择预览或确认导入。")
-        reader = csv.reader(io.StringIO(workbook_csv(request["xlsx"]), newline=""))
-        headers = tuple(next(reader, []))
-        if headers not in (HEADERS, (HEADERS[0], "序列号*", *HEADERS[2:])):
-            raise ValueError("表头不匹配，请下载新增设备模板。")
-        values = [dict(zip(FIELDS, cells)) for cells in reader]
+        sheet, values, signer, allowed = spreadsheet(request, owner)
     else:
         if set(request) - {"device", "revision"}:
             raise ValueError("登记参数无效。")
-        values = [request.get("device")]
-    if not values:
-        raise ValueError("请至少填写一台设备。")
+        values = [(1, request.get("device"), "")]
     revision = request.get("revision", "")
     if not isinstance(revision, str):
         raise ValueError("登记版本无效。")
-    staged = []
     created = []
     try:
         with equipment.store.db() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = {r["revision"]: r for r in registrations(db)}
-            known_serials, known_addresses = equipment.inventory_keys
-            serials, addresses = set(known_serials), set(known_addresses)
+            old = existing.get(revision, {})
+            occupied, by_ip = occupied_keys(db, equipment.inventory_keys, existing, revision)
+            results, staged = check_rows(values, old, revision, occupied, by_ip, batch, allowed)
+            if batch and allowed is None:
+                payload = json.dumps([int(time.time()) + 900, [r["line"] for r, _, _ in staged]])
+                signer.update(payload.encode())
+                return {
+                    "sheet": sheet,
+                    "rows": results,
+                    "ticket": signer.hexdigest() + "." + payload,
+                }
 
-            def reserve(serial, *ips):
-                if serial:
-                    serials.add(serial.casefold())
-                addresses.update(ip for ip in ips if ip)
-
-            for r in existing.values():
-                if not revision or revision != r["revision"]:
-                    reserve(r["serial"], r["bmc_ip"], r["management_ip"])
-            for entry in db.execute("SELECT data FROM device_plans"):
-                m = json.loads(entry["data"])["machine"]
-                reserve(
-                    m["chassis_serial_number"],
-                    m.get("bmc_ip_address"),
-                    *(n.get("fixed_ip") for n in m.get("interfaces") or []),
-                )
-            for entry in db.execute("SELECT data FROM equipment_records WHERE bucket='plans'"):
-                m = json.loads(entry["data"])["declaration"]
-                reserve(
-                    m.get("switch_serial_number") or m.get("shelf_serial_number"),
-                    m.get("bmc_ip_address"),
-                    m.get("nvos_ip_address"),
-                )
-            for index, value in enumerate(values, 2):
-                try:
-                    row = normalize(value)
-                    old = existing.get(revision, {})
-                    key = old.get("record_id") or "id:" + uuid.uuid4().hex
-                    if revision and (
-                        old.get("revision") != revision
-                        or old["kind"] != row["kind"]
-                        or (old["serial"] and old["serial"] != row["serial"])
-                    ):
-                        raise ValueError("设备信息已变化，请刷新后重试。")
-                    if row["serial"] and row["serial"].casefold() in serials:
-                        raise ValueError("序列号已登记或重复。")
-                    if (
-                        row["bmc_ip"] in addresses
-                        or row["management_ip"] in addresses
-                        or (row["management_ip"] == row["bmc_ip"])
-                    ):
-                        raise ValueError("控制器或管理地址重复。")
-                    reserve(row["serial"], row["bmc_ip"], row["management_ip"])
-                    credential = {k: row.pop(k) for k in ("username", "password")}
-                    row["revision"] = uuid.uuid4().hex
-                    if credential["password"]:
-                        row["secret"] = uuid.uuid4().hex
-                    elif old.get("secret"):
-                        if old["bmc_ip"] != row["bmc_ip"]:
-                            raise ValueError("更换控制器地址时请重新填写凭据。")
-                        row["secret"] = old["secret"]
-                    staged.append((key, row, credential))
-                except ValueError as error:
-                    if batch:
-                        raise ValueError(f"第 {index} 行：{error}") from None
-                    raise
-            if request.get("preview"):
-                return {"rows": [public(r) for _, r, _ in staged]}
-            for key, row, credential in staged:
+            for result, row, credential in staged:
+                key = old.get("record_id") or "id:" + uuid.uuid4().hex
+                row["revision"] = uuid.uuid4().hex
                 if credential["password"]:
+                    row["secret"] = uuid.uuid4().hex
                     path = secret_path(equipment.adapter, row["secret"])
                     atomic_json(path, credential)
                     created.append(path)
+                elif old.get("secret"):
+                    if old["bmc_ip"] != row["bmc_ip"]:
+                        raise ValueError("更换控制器地址时请重新填写凭据。")
+                    row["secret"] = old["secret"]
                 db.execute(
                     "INSERT OR REPLACE INTO equipment_records VALUES ('registration',?,?)",
                     (key, json.dumps(row)),
                 )
+                result["status"] = "saved"
+                if batch:
+                    result["device"] = registration_item(dict(row, record_id=key))
     except Exception:
         for path in created:
             path.unlink(missing_ok=True)
         raise
-    return {"count": len(staged)}
+    return {"count": len(staged), "rows": results} if batch else {"count": len(staged)}

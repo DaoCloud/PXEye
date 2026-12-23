@@ -134,6 +134,13 @@ def interface_workbook(headers, rows, *, registration=False):
 
 
 def workbook_csv(encoded):
+    _, rows = workbook_rows(encoded)
+    output = io.StringIO(newline="")
+    csv.writer(output).writerows(cells for _, cells, _ in rows)
+    return output.getvalue()
+
+
+def workbook_rows(encoded, *, collect_errors=False):
     if not isinstance(encoded, str) or len(encoded) > 1400000:
         raise ValueError("Excel 最大 1 MiB。")
     try:
@@ -178,9 +185,15 @@ def workbook_csv(encoded):
                     for s in xml("xl/sharedStrings.xml").findall("s:si", NS)
                 ]
             rows = []
+            previous = 0
             for row in xml(name).findall("s:sheetData/s:row", NS):
                 if len(rows) >= 5001:
                     raise ValueError("Excel 最多支持 5000 条数据。")
+                number = int(row.get("r", previous + 1))
+                if not previous < number <= 1048576:
+                    raise ValueError("Excel 行号无效。")
+                previous = number
+                problem = ""
                 cells = {}
                 for cell in row.findall("s:c", NS):
                     ref = re.fullmatch(r"([A-Z]{1,3})[1-9][0-9]*", cell.get("r", ""))
@@ -192,7 +205,11 @@ def workbook_csv(encoded):
                     if col > 64 or col in cells:
                         raise ValueError("Excel 列数超出范围或存在重复单元格。")
                     if cell.find("s:f", NS) is not None:
-                        raise ValueError("设备清单不支持公式，请改为文本值。")
+                        if not collect_errors or not rows:
+                            raise ValueError("设备清单不支持公式，请改为文本值。")
+                        problem = "第 " + ref[1] + " 列含公式，请改为文本。"
+                        cells[col] = ""
+                        continue
                     kind = cell.get("t", "")
                     value = cell.findtext("s:v", "", NS)
                     if kind == "s":
@@ -207,20 +224,25 @@ def workbook_csv(encoded):
                     elif kind == "b":
                         value = "true" if value == "1" else "false"
                     elif kind in {"e", "d"}:
-                        raise ValueError("设备清单包含错误值或日期，请改为文本。")
+                        if not collect_errors or not rows:
+                            raise ValueError("设备清单包含错误值或日期，请改为文本。")
+                        problem = "第 " + ref[1] + " 列含错误值或日期，请改为文本。"
+                        value = ""
                     cells[col] = value
-                if any(v.strip() for v in cells.values()):
-                    rows.append(cells)
+                if problem or any(v.strip() for v in cells.values()):
+                    rows.append((number, cells, problem))
             if not rows:
                 raise ValueError("Excel 中没有设备清单。")
-            width = max(rows[0])
-            if any(max(r) > width for r in rows):
-                raise ValueError("Excel 数据超出表头列范围。")
-            output = io.StringIO(newline="")
-            csv.writer(output).writerows(
-                [[r.get(c, "") for c in range(1, width + 1)] for r in rows]
-            )
-            return output.getvalue()
+            width = max(rows[0][1])
+            result = []
+            for number, cells, problem in rows:
+                if max(cells) > width:
+                    if not collect_errors:
+                        raise ValueError("Excel 数据超出表头列范围。")
+                    if any(v.strip() for k, v in cells.items() if k > width):
+                        problem = "数据超出表头列范围，请移除多余列。"
+                result.append((number, [cells.get(c, "") for c in range(1, width + 1)], problem))
+            return sheet.get("name", ""), result
     except (
         binascii.Error,
         zipfile.BadZipFile,

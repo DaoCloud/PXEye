@@ -746,61 +746,167 @@ function registrationDialog(d, initial = {}) {
 }
 
 function registrationImport() {
-  state.wizard = { resource: "registration-import" };
+  const w = (state.wizard = { resource: "registration-import" });
   modal(
     "导入设备",
     "Excel · 最多 5000 台，1 MiB",
     '<div class="live-form"><a class="link-button" href="' +
       registrationTemplate +
       '">下载设备模板</a><label class="live-upload">选择 Excel 文件<input id="eq-file" type="file" accept=".xlsx"></label></div>' +
-      '<p class="live-small">设备类型填写计算服务器、NVSwitch、电源框或 DPU。序列号可留空，导入后可在地址管理中读取。管理地址仅适用于计算服务器。凭据可留空，含密码的文件请妥善保管。</p>' +
+      '<p class="live-small">支持旧版模板。序列号和 BMC / PMC MAC 可留空。管理地址仅适用于计算服务器。账号和密码请同时填写或同时留空。</p>' +
       registrationNote +
+      '<p id="eq-checking" role="status"></p>' +
       eqError(),
-    button("取消", "close") + button("预览", "eq-register-preview", true),
+    button("取消", "close"),
   );
+  const input = $("#eq-file");
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    input.disabled = true;
+    $("#eq-checking").textContent = "正在检查设备清单…";
+    $("#resource-error").textContent = "";
+    try {
+      if (!/\.xlsx$/i.test(file.name) || file.size > 1048576)
+        throw Error("请选择不超过 1 MiB 的 .xlsx 文件。");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 8192)
+        binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      if (state.wizard !== w) return;
+      w.xlsx = btoa(binary);
+      w.filename = file.name;
+      const data = await api("/api/device-plans/save", {
+        registration: { xlsx: w.xlsx, preview: true },
+      });
+      if (state.wizard !== w) return;
+      Object.assign(w, data);
+      registrationResults(w);
+    } catch (error) {
+      if (state.wizard !== w) return;
+      input.disabled = false;
+      input.value = "";
+      $("#eq-checking").textContent = "";
+      $("#resource-error").textContent = error.message;
+    }
+  };
 }
 
-async function registrationPreview() {
-  const w = state.wizard,
-    file = $("#eq-file").files[0];
-  if (!file || !/\.xlsx$/i.test(file.name) || file.size > 1048576)
-    throw Error("请选择不超过 1 MiB 的 .xlsx 文件。");
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 8192)
-    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  const xlsx = btoa(binary);
-  const { rows } = await api("/api/device-plans/save", {
-    registration: { xlsx, preview: true },
-  });
-  if (state.wizard !== w) return;
-  w.xlsx = xlsx;
-  modal(
-    "确认导入设备",
-    "共 " + rows.length + " 台，尚未保存",
-    table(
-      ["类型", "序列号", "BMC / PMC", "管理地址", "机柜", "凭据"],
-      rows.map(
-        (r) =>
-          "<tr>" +
-          [
-            equipmentKinds[r.kind],
-            r.serial,
-            r.bmc_ip,
-            r.management_ip,
-            r.rack_id,
-            r.credential_present ? "已填写" : "",
-          ]
-            .map((v) => "<td>" + esc(v || "—") + "</td>")
-            .join("") +
-          "</tr>",
-      ),
-    ) +
-      registrationNote +
-      eqError(),
-    button("重新选择", "eq-choose-import") +
-      button("确认导入", "eq-register", true),
+function registrationReport(rows) {
+  const records = [
+    ["Excel 行号", "设备类型", "BMC / PMC 地址", "序列号", "未导入原因"],
+    ...rows
+      .filter((r) => r.status === "issue")
+      .map((r) => [r.line, r.kind, r.bmc_ip, r.serial, r.reason]),
+  ];
+  const quote = (value) => {
+    const text = String(value ?? "").replace(/[\r\n\t]/g, " ");
+    return (
+      '"' +
+      (/^\s*[=+@-]/.test(text) ? "'" : "") +
+      text.replaceAll('"', '""') +
+      '"'
+    );
+  };
+  const blob = new Blob(
+    ["\ufeff", records.map((row) => row.map(quote).join(",")).join("\r\n")],
+    { type: "text/csv;charset=utf-8" },
   );
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "设备导入问题清单.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function registrationResults(w) {
+  const labels = {
+    all: "全部",
+    ready: "可导入",
+    saved: "已导入",
+    exists: "已登记",
+    issue: "需处理",
+  };
+  const colors = {
+    ready: "green",
+    saved: "green",
+    exists: "gray",
+    issue: "red",
+  };
+  const order = ["issue", "exists", w.done ? "saved" : "ready"];
+  const rows = order.flatMap((key) => w.rows.filter((r) => r.status === key));
+  const counts = { all: rows.length };
+  for (const key of order)
+    counts[key] = rows.filter((r) => r.status === key).length;
+  modal(
+    w.done ? "导入完成" : "检查导入设备",
+    w.filename + " / " + w.sheet,
+    '<div class="live-tools" id="eq-import-tabs"></div><div id="eq-import-table"></div><div class="live-tools" id="eq-import-pages"></div>' +
+      (w.done
+        ? `<p>已导入 ${counts.saved} 台，跳过已登记 ${counts.exists} 台，需处理 ${counts.issue} 台。</p>`
+        : '<p class="live-small">筛选仅影响展示。确认后导入全部通过检查的设备，保留已有资料和凭据。仅登记到 PXEye，不连接设备或下发配置。</p>') +
+      eqError(),
+    (counts.issue
+      ? '<button class="link-button" id="eq-report">下载问题清单</button>'
+      : "") +
+      button("重新选择文件", "eq-choose-import") +
+      (w.done
+        ? button("完成", "close", true)
+        : button("取消", "close") +
+          button(
+            "导入 " + counts.ready + " 台设备",
+            "eq-register",
+            true,
+            counts.ready ? "" : "disabled",
+          )),
+  );
+  $("#overlay-root .modal").classList.add("registration-review");
+  if (counts.issue) $("#eq-report").onclick = () => registrationReport(rows);
+  function show(filter = "all", page = 0) {
+    const visible =
+      filter === "all" ? rows : rows.filter((r) => r.status === filter);
+    const tabs = $("#eq-import-tabs");
+    tabs.innerHTML = ["all", ...order.slice().reverse()]
+      .map(
+        (key) =>
+          `<button class="button ${filter === key ? "primary" : ""}" aria-pressed="${filter === key}" data-filter="${key}">${labels[key]} ${counts[key]}</button>`,
+      )
+      .join("");
+    tabs.onclick = (e) => {
+      if (e.target.dataset.filter) show(e.target.dataset.filter);
+    };
+    const start = page * 50;
+    $("#eq-import-table").innerHTML = table(
+      [
+        "行号",
+        "设备类型",
+        "BMC / PMC 地址与 MAC",
+        "序列号",
+        "机柜 / 管理地址",
+        "凭据",
+        "检查结果",
+      ],
+      visible.slice(start, start + 50).map(
+        (
+          r,
+        ) => `<tr><td>${r.line}</td><td>${esc(registrationKinds.find(([key]) => key === r.kind)?.[1] || r.kind || "—")}</td>
+      <td>${esc(r.bmc_ip || "—")}<span class="live-small">${esc(r.bmc_mac || "")}</span></td>
+      <td>${esc(r.serial || "—")}</td><td>${esc(r.rack_id || "—")}<span class="live-small">${esc(r.management_ip || "")}</span></td>
+      <td>${r.credential_present == null ? "—" : r.credential_present ? "已填写" : "未填写"}</td>
+      <td>${badge(labels[r.status], colors[r.status])}<span class="live-small">${esc(r.reason)}</span></td></tr>`,
+      ),
+    );
+    const pages = $("#eq-import-pages");
+    pages.innerHTML =
+      visible.length > 50
+        ? `<button class="button" ${page ? "" : "disabled"}>上一页</button>第 ${page + 1} / ${Math.ceil(visible.length / 50)} 页<button class="button" ${start + 50 >= visible.length ? "disabled" : ""}>下一页</button>`
+        : "";
+    if (pages.children.length) {
+      pages.firstElementChild.onclick = () => show(filter, page - 1);
+      pages.lastElementChild.onclick = () => show(filter, page + 1);
+    }
+  }
+  show();
 }
 
 function registrationFields() {
@@ -871,10 +977,33 @@ async function registrationReadSerial() {
 
 async function saveRegistration() {
   const w = state.wizard;
-  const registration = w.xlsx
-    ? { xlsx: w.xlsx, preview: false }
-    : registrationFields();
-  const result = await api("/api/device-plans/save", { registration });
+  if (w.resource === "registration-import") {
+    if (w.done || !w.ticket || !w.rows.some((r) => r.status === "ready"))
+      return;
+    const result = await api("/api/device-plans/save", {
+      registration: { xlsx: w.xlsx, preview: false, ticket: w.ticket },
+    });
+    const devices = state.equipment?.devices;
+    if (devices) {
+      const ids = new Set(devices.map((d) => d.id));
+      for (const row of result.rows)
+        if (row.device && !ids.has(row.device.id)) devices.push(row.device);
+      render();
+    }
+    if (state.wizard === w) {
+      Object.assign(w, {
+        rows: result.rows,
+        done: true,
+        xlsx: null,
+        ticket: null,
+      });
+      registrationResults(w);
+    } else toast("已导入 " + result.count + " 台设备");
+    return;
+  }
+  const result = await api("/api/device-plans/save", {
+    registration: registrationFields(),
+  });
   if (state.wizard === w) close();
   toast("已保存 " + result.count + " 台设备");
   try {
@@ -1451,7 +1580,6 @@ registerActions(
     "eq-choose-template",
     "eq-register",
     "eq-register-serial",
-    "eq-register-preview",
     "eq-registration-edit",
     "eq-registration-plan",
     "eq-detail",
@@ -1507,8 +1635,6 @@ registerActions(
         case "eq-choose-template":
           window.location.href = registrationTemplate;
           return;
-        case "eq-register-preview":
-          return await busy(registrationPreview);
         case "eq-register-serial":
           return await busy(registrationReadSerial);
         case "eq-register":
