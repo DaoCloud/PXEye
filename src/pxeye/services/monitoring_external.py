@@ -115,13 +115,19 @@ def source(service, values, deployment):
     if config and (config["mount"] != volume["name"] or config["secret"] != name):
         raise MonitoringConflict("原凭据挂载发生变化，未下发。")
     secret = service.cluster.get("secrets", name, values["namespace"]) or {}
+    credential_problem = ""
+    credential_problem_profiles = set()
     try:
         original = profiles(base64.b64decode(secret["data"][CREDENTIALS_KEY], validate=True))
         required = sorted({e["credentials_profile"] for e in endpoints.values()})
         if not set(required) <= original.keys():
-            raise ValueError
+            credential_problem = "已有凭据格式不支持或引用不完整"
+            credential_problem_profiles = set(required) - original.keys()
     except (ValueError, KeyError, TypeError):
-        raise ValueError("已有凭据格式不支持或引用不完整，未修改配置。") from None
+        original = {}
+        required = sorted({e["credentials_profile"] for e in endpoints.values()})
+        credential_problem = "已有凭据格式不支持或引用不完整"
+        credential_problem_profiles = set(required)
     return dict(
         raw=raw,
         endpoints=endpoints,
@@ -131,6 +137,8 @@ def source(service, values, deployment):
         env=env,
         mount=mounts[0]["name"],
         secret=name,
+        credential_problem=credential_problem,
+        credential_problem_profiles=credential_problem_profiles,
     )
 
 

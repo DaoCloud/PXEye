@@ -247,6 +247,8 @@ def selection(service, body, actor, commit):
                 change["problem"] = "该地址已由外部监控使用，保留原关联"
             elif fields := differing_fields(endpoint, existing):
                 change["problem"] = "与外部监控的" + "、".join(fields) + "不一致"
+            elif existing["credentials_profile"] in external.get("credential_problem_profiles", ()):
+                change["problem"] = "外部监控凭据不可用，未接管"
             elif external["profiles"][existing["credentials_profile"]] != credential:
                 change["problem"] = "与外部监控的凭据不一致"
             elif any(k != ident and v["ip"] == ip for k, v in links.items()):
