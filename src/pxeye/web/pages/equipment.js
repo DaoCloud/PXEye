@@ -721,7 +721,7 @@ function registrationDialog(d, initial = {}) {
   kind.disabled = Boolean(d) && !discoveryRegistration;
   const update = () => {
     $("#eq-management").closest("label").hidden = kind.value !== "server";
-    const supported = ["switch", "power_shelf"].includes(kind.value);
+    const supported = ["server", "switch", "power_shelf"].includes(kind.value);
     $("#eq-controller-mac").closest("label").hidden = !supported;
     $("#eq-read-identity").style.display = supported || !r.serial ? "" : "none";
   };

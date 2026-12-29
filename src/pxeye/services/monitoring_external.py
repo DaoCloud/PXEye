@@ -38,7 +38,13 @@ def parse(raw):
             raise ValueError
         rows = []
         for item in entries:
-            kind = "switch" if "switch" in item else "power_shelf"
+            kinds = set(item) & {"switch", "power_shelf", "machine"}
+            if len(kinds) != 1:
+                raise ValueError
+            kind = kinds.pop()
+            labeled = kind == "machine" and "labels" in item
+            if labeled and item.pop("labels") != {"pxeye_device_type": "server"}:
+                raise ValueError
             detail = item[kind]
             if (
                 set(item) - {"ip", "port", "mac", "rack_id", "credentials_profile", kind}
@@ -52,12 +58,19 @@ def parse(raw):
             ):
                 raise ValueError
             rows.append(
-                dict(item, serial=detail["serial"], kind="switch_bmc" if kind == "switch" else kind)
+                dict(
+                    item,
+                    serial=detail["serial"],
+                    kind="switch_bmc" if kind == "switch" else kind,
+                    unlabeled_machine=kind == "machine" and not labeled,
+                )
             )
         endpoints, errors = normalize_endpoints(rows)
         if errors or len({e["ip"] for e in endpoints}) != len(entries):
             raise ValueError
         for item, endpoint in zip(rows, endpoints):
+            if item["unlabeled_machine"]:
+                endpoint["unlabeled_machine"] = True
             if any(
                 item.get(field, "") != endpoint[field]
                 for field in ("serial", "rack_id", "credentials_profile")

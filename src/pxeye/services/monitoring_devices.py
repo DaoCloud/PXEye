@@ -23,7 +23,7 @@ from pxeye.services.monitoring import (
     managed_env,
 )
 
-TYPES = {"switch": "switch_bmc", "power_shelf": "power_shelf"}
+TYPES = {"server": "machine", "switch": "switch_bmc", "power_shelf": "power_shelf"}
 
 
 def endpoint_id(key):
@@ -76,10 +76,16 @@ def device_sources(app, keys):
                 if isinstance(credential, dict)
                 else {},
             )
-    if keys - result.keys() and app.equipment:
+    # Compute monitoring only uses local registrations, never installation credentials.
+    pending = {key for key in keys - result.keys() if not key.startswith("registration-")}
+    if pending and app.equipment:
         for item in app.equipment.snapshot()["items"]:
             key = item["id"]
-            if key not in keys or item["kind"] not in TYPES or item.get("address_only"):
+            if (
+                key not in pending
+                or item["kind"] not in ("switch", "power_shelf")
+                or item.get("address_only")
+            ):
                 continue
             decl = item["declaration"]
             mac = decl.get("bmc_mac_address", "").lower()

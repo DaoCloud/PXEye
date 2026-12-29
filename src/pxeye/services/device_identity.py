@@ -180,13 +180,14 @@ def read_registration_identity(adapter, address, credential):
                 raise
             chassis = []
         result = classify_chassis(chassis)
-        if result["kind"] != "unknown":
+        if result["kind"] == "unknown":
+            result = classify_device(chassis, members(read, "/redfish/v1/Systems", 16, "System"))
+        if result["kind"] in ("server", "switch", "power_shelf"):
             try:
                 result["manager_interfaces"] = manager_interfaces(read)
             except (RedfishRequestError, ValueError, KeyError, TypeError, AttributeError):
                 result["manager_interfaces"] = []
-            return result
-        return classify_device(chassis, members(read, "/redfish/v1/Systems", 16, "System"))
+        return result
     finally:
         REDFISH_DEADLINE.reset(token)
 

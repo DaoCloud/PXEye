@@ -99,7 +99,7 @@ def include_registrations(store, items):
 
 
 def registration_item(row):
-    from pxeye.services.monitoring_devices import endpoint_id
+    from pxeye.services.monitoring_devices import TYPES, endpoint_id
 
     key = "registration-" + row["record_id"]
     item = dict(
@@ -113,7 +113,7 @@ def registration_item(row):
         declaration={},
         registration=public(row),
     )
-    if row["kind"] in ("switch", "power_shelf"):
+    if row["kind"] in TYPES:
         item["monitoring_id"] = endpoint_id(key)
     return item
 
@@ -149,7 +149,7 @@ def read_serial(equipment, body):
     if row["serial"] and row["serial"] != identity["serial"]:
         raise ValueError("控制器返回的序列号与填写值不一致，请核对。")
     result = {"serial": normalize(dict(row, serial=identity["serial"]))["serial"]}
-    if row["kind"] in ("switch", "power_shelf"):
+    if row["kind"] in ("server", "switch", "power_shelf"):
         interfaces = identity.get("manager_interfaces", [])
         matches = [nic for nic in interfaces if row["bmc_ip"] in nic["ips"]]
         result["interfaces"] = interfaces

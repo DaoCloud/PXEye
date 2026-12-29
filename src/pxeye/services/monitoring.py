@@ -38,7 +38,7 @@ CREDENTIALS_KEY = "credentials.json"
 HISTORY_LIMIT = 10
 MAX_ENDPOINTS = 256
 MAX_PROFILES = 64
-KINDS = ("power_shelf", "switch_bmc")
+KINDS = ("power_shelf", "switch_bmc", "machine")
 CONTAINER_NAMES = ("hardware-health", "nico-hardware-health")
 
 NAME = re.compile(r"[A-Za-z0-9._:-]{1,64}")
@@ -112,7 +112,11 @@ def render_endpoints(endpoints):
             "credentials_profile=" + _safe(item["credentials_profile"], NAME, "凭据 profile")
         )
         serial = _safe(item["serial"], NAME, "序列号")
-        if item["kind"] == "power_shelf":
+        if item["kind"] == "machine":
+            parts.append("machine={serial=%s}" % serial)
+            if not item.get("unlabeled_machine"):
+                parts.append('labels={pxeye_device_type="server"}')
+        elif item["kind"] == "power_shelf":
             parts.append("power_shelf={serial=%s}" % serial)
         elif item["kind"] == "switch_bmc":
             parts.append('switch={serial=%s, endpoint_role="bmc"}' % serial)
@@ -167,7 +171,7 @@ def normalize_endpoints(rows):
         item = {"id": ident}
         kind = row.get("kind")
         if kind not in KINDS:
-            fail("kind", "端点类型必须是 power_shelf 或 switch_bmc。")
+            fail("kind", "端点类型必须是 machine、power_shelf 或 switch_bmc。")
         item["kind"] = kind
 
         try:

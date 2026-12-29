@@ -1,6 +1,10 @@
 "use strict";
 
-const monKinds = { power_shelf: "电源框", switch_bmc: "NVSwitch" };
+const monKinds = {
+  machine: "计算服务器",
+  power_shelf: "电源框",
+  switch_bmc: "NVSwitch",
+};
 const monStates = {
   failing: ["采集异常", "red"],
   unknown: ["状态未知", "gray"],
@@ -69,7 +73,7 @@ function monBlocked(devices) {
   if (state.monBusy) return "正在下发监控配置";
   if (state.mon.drift.detected) return "运行配置有变化，请先在硬件监控页核对";
   if (!devices.length || devices.some((d) => !d.monitoring_id))
-    return "请只勾选电源框或 NVSwitch，地址规划记录不支持监控";
+    return "请选择本地登记的计算服务器、电源框或 NVSwitch，地址规划记录不支持监控";
   if (devices.length > 256) return "一次最多选择 256 台设备";
   return "";
 }
@@ -222,7 +226,7 @@ function monitoringPage() {
       : `${statusInterval} 秒`;
   const head = heading(
     "硬件监控",
-    "查看电源框和 NVSwitch 的采集状态与近期检查记录。",
+    "查看计算服务器、电源框和 NVSwitch 的采集状态与近期检查记录。",
     button("监控设置", "mon-access", false, m?.enabled ? "" : "disabled") +
       button("下发记录", "mon-history", false, m ? "" : "disabled") +
       button("管理设备", "mon-devices", true),
@@ -274,7 +278,7 @@ function monitoringPage() {
     return (
       start +
       `<section class="mon-onboard"><h2>还没有启用监控的设备</h2>
-      <p>在纳管设备中选择电源框或 NVSwitch，核对控制器地址、MAC、序列号和凭据，再启用监控。</p>
+      <p>在纳管设备中选择已登记的计算服务器、电源框或 NVSwitch，核对控制器地址、MAC、序列号和只读凭据，再启用监控。</p>
       ${button("前往纳管设备", "mon-devices", true)}</section>` +
       `<div class="mon-guide">${monGroupOrder
         .map((key) => {
@@ -339,6 +343,7 @@ function monAccess() {
   const { target, dashboards } = state.mon;
   const url = `http://${target.service}.${target.namespace}.svc:${target.port}/telemetry`;
   const downloads = [
+    ["compute-bmc", "计算服务器"],
     ["power-shelf", "电源框"],
     ["switch-bmc", "NVSwitch"],
   ]
@@ -517,6 +522,9 @@ async function monPreview(mode, id) {
     action + "硬件监控",
     `已选 ${rows.length} 台 · 可处理 ${count} 台 · 跳过 ${w.skipped.length} 台 · 保留原端点 ${check.retained} 个`,
     table(["设备序列号", "控制器地址", "检查结果", ""], rows) +
+      (mode === "enable" && devices.some((d) => d.kind === "server")
+        ? '<div class="live-note">计算服务器使用设备登记时保存的 BMC 凭据。请确认已配置只读账号，PXEye 不会自动验证账号权限。</div>'
+        : "") +
       (check.local_only
         ? '<div class="live-note">确认后仅将匹配的设备关联到硬件监控列表，不更改采集配置或重启采集服务。</div>'
         : check.token
