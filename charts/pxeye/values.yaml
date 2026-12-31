@@ -71,6 +71,20 @@ actionGateway:
 # installed in another namespace.
 siteBootNetwork:
   namespace: nico-system
+# Runtime endpoint configuration of the already-running NICo hardware-health
+# Deployment (BMC endpoints and credentials profiles are managed from the PXEye
+# page).  An empty namespace follows siteBootNetwork.namespace.  PXEye needs
+# get/patch on this Deployment and get/create/patch on the Secret.
+monitoring:
+  enabled: true
+  # PXEye 读取 hardware-health 状态的后台轮询间隔；不改变 Nico 的 BMC 采集周期。
+  statusPollSeconds: 300
+  namespace: ""
+  deployment: nico-nico-hardware-health
+  service: nico-nico-hardware-health
+  port: 9009
+  secret: pxeye-health-bmc-credentials
+  mountPath: /run/secrets/pxeye-monitoring
 components:
   pxeye:
     enabled: true

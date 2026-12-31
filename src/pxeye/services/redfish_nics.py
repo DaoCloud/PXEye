@@ -6,7 +6,7 @@ from pxeye.domain.nic_inventory import nic_mac
 from pxeye.domain.pci import merge_host_nics, redfish_pci_address
 
 
-def host_nics(read, system, chassis, ethernet, bmc):
+def host_nics(read, system, chassis, ethernet, bmc, *, single_chassis=True):
     observed = []
     cache = {}
     lenovo = "lenovo" in str(system.get("Manufacturer", "")).lower()
@@ -220,7 +220,7 @@ def host_nics(read, system, chassis, ethernet, bmc):
             for link in (c.get("Links") or {}).get("ComputerSystems", [])
         )
     ]
-    if not relevant and not chassis_ids and len(chassis) == 1:
+    if single_chassis and not relevant and not chassis_ids and len(chassis) == 1:
         relevant = chassis
     # A shared chassis can contain adapters belonging to another blade/System.
     # Only explicit System NIC/function links are safe in that case.

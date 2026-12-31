@@ -1,5 +1,6 @@
 """Shared Redfish device classification and management-MAC verification."""
 
+import ipaddress
 import re
 import time
 
@@ -7,6 +8,13 @@ from pxeye.clients.errors import RedfishRequestError
 from pxeye.clients.redfish import REDFISH_DEADLINE
 
 MAX_CHASSIS_MEMBERS = 32
+# Some BMCs list individual accelerator components alongside real enclosures.
+# These cannot identify the host or provide its NICs. Keep enclosure, switch,
+# power shelf and unfamiliar links subject to the usual identity checks.
+COMPONENT_CHASSIS = re.compile(
+    r"/redfish/v1/Chassis/HGX_(?:BMC|CPLD|CPU|FPGA|GPU|(?:ERoT|IRoT)(?:_(?:BMC|CPU|FPGA|GPU))?)_\d+/?",
+    re.IGNORECASE,
+)
 
 
 def field(report, name):
@@ -14,6 +22,7 @@ def field(report, name):
     aliases = {
         "SerialNumber": ("serialNumber", "serial_number"),
         "SystemType": ("systemType", "system_type"),
+        "IPv4Addresses": ("ipv4Addresses", "ipv4_addresses"),
         "MACAddress": ("macAddress", "mac_address"),
         "EthernetInterfaces": ("ethernetInterfaces", "ethernet_interfaces"),
     }
@@ -119,11 +128,17 @@ def classify_device(chassis, systems):
 
 def members(read, path, limit, label, *, skip_not_found=False):
     collection = read(path)
+    return read_members(read, collection, limit, label, skip_not_found=skip_not_found)
+
+
+def read_members(read, collection, limit, label, *, skip_not_found=False, exclude=None):
     links = collection.get("Members", [])
     if not isinstance(links, list) or len(links) > limit:
         raise ValueError(label + "数量超出支持范围。")
     result = []
     for member in links:
+        if exclude and isinstance(member["@odata.id"], str) and exclude(member["@odata.id"]):
+            continue
         try:
             report = read(member["@odata.id"])
             if isinstance(report, dict) and not report.get("@odata.id"):
@@ -136,8 +151,22 @@ def members(read, path, limit, label, *, skip_not_found=False):
     return result
 
 
+def identity_chassis(read):
+    collection = read("/redfish/v1/Chassis")
+    chassis = read_members(
+        read,
+        collection,
+        MAX_CHASSIS_MEMBERS,
+        "Chassis",
+        skip_not_found=True,
+        exclude=COMPONENT_CHASSIS.fullmatch,
+    )
+    # Filtering or a missing member must not enable the single-enclosure NIC fallback.
+    return chassis, len(collection.get("Members", [])) == 1
+
+
 def read_registration_identity(adapter, address, credential):
-    """Read only Chassis and, when needed, Systems within one shared deadline."""
+    """Read chassis identity, controller MACs or system identity within one shared deadline."""
 
     def read(path):
         return adapter.redfish_read(address, path, credential)
@@ -145,17 +174,20 @@ def read_registration_identity(adapter, address, credential):
     token = REDFISH_DEADLINE.set(time.monotonic() + 15)
     try:
         try:
-            chassis = members(
-                read, "/redfish/v1/Chassis", MAX_CHASSIS_MEMBERS, "Chassis", skip_not_found=True
-            )
+            chassis, _ = identity_chassis(read)
         except RedfishRequestError as error:
             if error.status != 404:
                 raise
             chassis = []
         result = classify_chassis(chassis)
-        if result["kind"] != "unknown":
-            return result
-        return classify_device(chassis, members(read, "/redfish/v1/Systems", 16, "System"))
+        if result["kind"] == "unknown":
+            result = classify_device(chassis, members(read, "/redfish/v1/Systems", 16, "System"))
+        if result["kind"] in ("server", "switch", "power_shelf"):
+            try:
+                result["manager_interfaces"] = manager_interfaces(read)
+            except (RedfishRequestError, ValueError, KeyError, TypeError, AttributeError):
+                result["manager_interfaces"] = []
+        return result
     finally:
         REDFISH_DEADLINE.reset(token)
 
@@ -238,13 +270,7 @@ def read_device_identity(adapter, address, hardware, credential, *, processors=F
             cache[path] = adapter.redfish_read(address, path, credential)
         return cache[path]
 
-    chassis = members(
-        read,
-        "/redfish/v1/Chassis",
-        MAX_CHASSIS_MEMBERS,
-        "Chassis",
-        skip_not_found=True,
-    )
+    chassis, single_chassis = identity_chassis(read)
     result = classify_chassis(chassis)
     systems = []
     if result["kind"] == "unknown":
@@ -263,7 +289,9 @@ def read_device_identity(adapter, address, hardware, credential, *, processors=F
         existing = REDFISH_DEADLINE.get()
         token = REDFISH_DEADLINE.set(min(existing, deadline) if existing else deadline)
         try:
-            result["nics"] = host_nics(read, system, chassis, ethernet, hardware.lower())
+            result["nics"] = host_nics(
+                read, system, chassis, ethernet, hardware.lower(), single_chassis=single_chassis
+            )
         finally:
             REDFISH_DEADLINE.reset(token)
         if processors:
@@ -286,18 +314,39 @@ def read_server_identity(adapter, address, hardware, credential):
 MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
 
 
-def manager_macs(read):
-    """Every usable Manager Ethernet MAC, for sites where no DHCP observation names the BMC MAC."""
-    found = set()
+def manager_interfaces(read):
+    """Read current addresses from the same Manager resources as the MACs."""
+    interfaces = []
     for manager in members(read, "/redfish/v1/Managers", 16, "Manager"):
         path = (field(manager, "EthernetInterfaces") or {}).get("@odata.id")
         if not path:
             continue
         for nic in members(read, path, 64, "Manager 接口"):
             mac = text(nic, "MACAddress").lower().replace("-", ":")
-            if MAC.fullmatch(mac) and mac not in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
-                found.add(mac)
-    return sorted(found)
+            if not MAC.fullmatch(mac) or mac in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
+                continue
+            name = (
+                text(nic, "Id")
+                or text(nic, "Name")
+                or text(nic, "@odata.id").rstrip("/").split("/")[-1]
+            )
+            addresses = set()
+            entries = field(nic, "IPv4Addresses")
+            for entry in entries if isinstance(entries, list) else []:
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    ip = ipaddress.IPv4Address(text(entry, "Address"))
+                except ValueError:
+                    continue
+                if not ip.is_unspecified:
+                    addresses.add(str(ip))
+            interfaces.append({"name": name, "ips": sorted(addresses), "mac": mac})
+    return interfaces
+
+
+def manager_macs(read):
+    return sorted({nic["mac"] for nic in manager_interfaces(read)})
 
 
 def read_local_identity(adapter, address, credential, *, expected_serial=None):
@@ -313,9 +362,7 @@ def read_local_identity(adapter, address, credential, *, expected_serial=None):
             cache[path] = adapter.redfish_read(address, path, credential)
         return cache[path]
 
-    chassis = members(
-        read, "/redfish/v1/Chassis", MAX_CHASSIS_MEMBERS, "Chassis", skip_not_found=True
-    )
+    chassis, single_chassis = identity_chassis(read)
     result = classify_chassis(chassis)
     systems = []
     if result["kind"] == "unknown":
@@ -337,7 +384,14 @@ def read_local_identity(adapter, address, credential, *, expected_serial=None):
     deadline = time.monotonic() + 15
     token = REDFISH_DEADLINE.set(min(existing, deadline) if existing else deadline)
     try:
-        nics = host_nics(read, system, chassis, ethernet, macs[0] if len(macs) == 1 else "")
+        nics = host_nics(
+            read,
+            system,
+            chassis,
+            ethernet,
+            macs[0] if len(macs) == 1 else "",
+            single_chassis=single_chassis,
+        )
     finally:
         REDFISH_DEADLINE.reset(token)
     deadline = time.monotonic() + 5

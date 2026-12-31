@@ -39,6 +39,7 @@ Browse by menu for purpose, field values, actions and result verification. Each 
 | Resources → Networks (资源 → 网络管理) | [Read](user-guide/network-management.md) | [阅读](user-guide/network-management.zh-CN.md) |
 | Configuration → Installation profiles (配置 → 安装方案) | [Read](user-guide/installation-profiles.md) | [阅读](user-guide/installation-profiles.zh-CN.md) |
 | Configuration → Site settings (配置 → 站点设置) | [Read](user-guide/site-settings.md) | [阅读](user-guide/site-settings.zh-CN.md) |
+| Configuration → Hardware monitoring (配置 → 硬件监控) | [Read](user-guide/hardware-monitoring.md) | [阅读](user-guide/hardware-monitoring.zh-CN.md) |
 | Configuration → NICo cluster | [Read](user-guide/nico-cluster.md) | [阅读](user-guide/nico-cluster.zh-CN.md) |
 
 ## Project maintenance

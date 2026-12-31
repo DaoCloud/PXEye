@@ -1,0 +1,4163 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_PROMETHEUS",
+      "label": "Prometheus",
+      "description": "",
+      "type": "datasource",
+      "pluginId": "prometheus",
+      "pluginName": "Prometheus"
+    }
+  ],
+  "__requires": [
+    {
+      "type": "datasource",
+      "id": "prometheus",
+      "name": "Prometheus",
+      "version": "1.0.0"
+    }
+  ],
+  "uid": "pxeye-power-shelf",
+  "title": "PXEye - Power Shelf Hardware Monitoring",
+  "description": "Power shelf health by rack and BMC IP. The PSU filter applies only to module metrics.",
+  "tags": [
+    "pxeye",
+    "hardware",
+    "power-shelf"
+  ],
+  "schemaVersion": 42,
+  "version": 2,
+  "editable": true,
+  "graphTooltip": 1,
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "timezone": "browser",
+  "annotations": {
+    "list": []
+  },
+  "links": [],
+  "templating": {
+    "list": [
+      {
+        "name": "rack_id",
+        "label": "Rack",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_PROMETHEUS}"
+        },
+        "query": {
+          "query": "label_values(carbide_hardware_health_hw_powersupply_status_state{}, rack_id)",
+          "refId": "v"
+        },
+        "definition": "label_values(carbide_hardware_health_hw_powersupply_status_state{}, rack_id)",
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": true,
+        "multi": true,
+        "allValue": null,
+        "current": {},
+        "options": [],
+        "description": "Select racks."
+      },
+      {
+        "name": "endpoint_ip",
+        "label": "BMC IP",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_PROMETHEUS}"
+        },
+        "query": {
+          "query": "label_values(carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\"}, endpoint_ip)",
+          "refId": "v"
+        },
+        "definition": "label_values(carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\"}, endpoint_ip)",
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": true,
+        "multi": true,
+        "allValue": null,
+        "current": {},
+        "options": [],
+        "description": "Select BMC addresses in the selected racks."
+      },
+      {
+        "name": "powersupply_id",
+        "label": "PSU",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_PROMETHEUS}"
+        },
+        "query": {
+          "query": "label_values(carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}, powersupply_id)",
+          "refId": "v"
+        },
+        "definition": "label_values(carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}, powersupply_id)",
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": true,
+        "multi": true,
+        "allValue": null,
+        "current": {},
+        "options": [],
+        "description": "Filters module metrics only. Shelf and collection statistics are unchanged."
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 125,
+      "type": "row",
+      "title": "Overview",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 140,
+      "type": "stat",
+      "title": "Power Shelves Seen in Range",
+      "description": "Distinct devices observed during the selected period.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "count(group by (rack_id, endpoint_key) (present_over_time(carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}[$__range])))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Power Shelves Reporting",
+      "description": "Shelves currently reporting PSU status.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "count(group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 149,
+      "type": "stat",
+      "title": "Devices Without Recorded Failures",
+      "description": "Reporting devices with sufficient samples and no increase in sensor fetch failures during the selected period.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum((max by (rack_id, endpoint_key) (increase(carbide_hardware_health_collector_fetch_failures_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__range]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))) == bool 0)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 141,
+      "type": "stat",
+      "title": "Devices with Fetch Failures",
+      "description": "Currently reporting devices with sensor fetch failures in the selected range.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum((max by (rack_id, endpoint_key) (increase(carbide_hardware_health_collector_fetch_failures_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__range]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))) > bool 0)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              },
+              {
+                "value": 1,
+                "color": "orange"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 145,
+      "type": "stat",
+      "title": "PSUs Outside Normal State",
+      "description": "Modules outside the healthy and enabled state, including disabled modules.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "count(carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}) - (count(carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\",powersupply_health=\"ok\",powersupply_state=\"enabled\"}) or vector(0))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              },
+              {
+                "value": 1,
+                "color": "orange"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Total Output Power",
+      "description": "Sum of chassis total_power_out.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 5,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum(carbide_hardware_health_hw_sensor_power_watts{sensor_name=\"total_power_out\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 144,
+      "type": "stat",
+      "title": "Highest PSU Hotspot",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max(carbide_hardware_health_hw_sensor_temperature_celsius{sensor_name=~\"ps[0-9]+_temp_hotspot\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 142,
+      "type": "stat",
+      "title": "Latest Telemetry Sample",
+      "description": "Latest Prometheus sample across selected devices. BMC collection times may differ.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 5,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max(timestamp(carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})) * 1000",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsLocal",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 126,
+      "type": "row",
+      "title": "Power Shelf Status",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 106,
+      "type": "table",
+      "title": "Manager Status",
+      "description": "Manager state, health, power state and firmware version; status metrics carry values in labels.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 12,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, manager_id, manager_state, manager_health, manager_power_state, firmware_version) (carbide_hardware_health_hw_manager_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "rack_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Rack"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "endpoint_ip"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Endpoint IP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "manager_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Manager"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "manager_state"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "State"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "enabled": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "Enabled"
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": ".+",
+                      "result": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "manager_health"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Health"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ok": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "OK"
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": ".+",
+                      "result": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "manager_power_state"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Power State"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "firmware_version"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Firmware Version"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "job": true,
+              "instance": true,
+              "source": true,
+              "endpoint_key": true,
+              "endpoint_mac": true,
+              "collector_type": true,
+              "serial_number": true,
+              "Value": true
+            },
+            "indexByName": {
+              "rack_id": 0,
+              "endpoint_ip": 1,
+              "manager_id": 2,
+              "manager_state": 3,
+              "manager_health": 4,
+              "manager_power_state": 5,
+              "firmware_version": 6
+            },
+            "renameByName": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": 107,
+      "type": "table",
+      "title": "Power Subsystem Status",
+      "description": "Power Subsystem state and health.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 10,
+        "w": 12,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, chassis_id, power_subsystem_state, power_subsystem_health) (carbide_hardware_health_hw_power_subsystem_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "rack_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Rack"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "endpoint_ip"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Endpoint IP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "chassis_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Chassis"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "power_subsystem_state"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "State"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "enabled": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "Enabled"
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": ".+",
+                      "result": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "power_subsystem_health"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Health"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ok": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "OK"
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": ".+",
+                      "result": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "job": true,
+              "instance": true,
+              "source": true,
+              "endpoint_key": true,
+              "endpoint_mac": true,
+              "collector_type": true,
+              "serial_number": true,
+              "Value": true
+            },
+            "indexByName": {
+              "rack_id": 0,
+              "endpoint_ip": 1,
+              "chassis_id": 2,
+              "power_subsystem_state": 3,
+              "power_subsystem_health": 4
+            },
+            "renameByName": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": 127,
+      "type": "row",
+      "title": "PSU Status and Capacity",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Total PSUs",
+      "description": "All PSUs reported by the BMC (any state), counted dynamically.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "count(carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Healthy PSUs",
+      "description": "Number of PSUs with health=ok and state=enabled.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 16,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "count(carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\",powersupply_health=\"ok\",powersupply_state=\"enabled\"}) or (0 * count(carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 108,
+      "type": "stat",
+      "title": "Output-Enabled PSUs",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 16,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "count(carbide_hardware_health_hw_powersupply_output_enabled_bool{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"} == 1) or (0 * count(carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 109,
+      "type": "stat",
+      "title": "Total PSU Capacity",
+      "description": "Sum of rated PSU capacity (powersupply_capacity_watts).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum(carbide_hardware_health_hw_powersupply_capacity_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 110,
+      "type": "stat",
+      "title": "Peak PSU Load",
+      "description": "Highest ratio of output to rated capacity.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 16,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max(100 * sum by (rack_id,endpoint_ip,powersupply_id) (carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\"ps[0-9]+_output_power\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}) / on (rack_id,endpoint_ip,powersupply_id) sum by (rack_id,endpoint_ip,powersupply_id) (carbide_hardware_health_hw_powersupply_capacity_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 1,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 111,
+      "type": "stat",
+      "title": "Average PSU Load Ratio",
+      "description": "Average of PSU output power / capacity.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 16,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "avg(100 * sum by (rack_id,endpoint_ip,powersupply_id) (carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\"ps[0-9]+_output_power\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}) / on (rack_id,endpoint_ip,powersupply_id) sum by (rack_id,endpoint_ip,powersupply_id) (carbide_hardware_health_hw_powersupply_capacity_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 1,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "PSU Status",
+      "description": "One row per PSU; the status metric value is 1, with state and health carried in labels.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, chassis_id, powersupply_id, powersupply_state, powersupply_health) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "job": true,
+              "instance": true,
+              "source": true,
+              "endpoint_key": true,
+              "endpoint_mac": true,
+              "collector_type": true,
+              "serial_number": true
+            },
+            "indexByName": {
+              "rack_id": 0,
+              "endpoint_ip": 1,
+              "chassis_id": 2,
+              "powersupply_id": 3,
+              "powersupply_state": 4,
+              "powersupply_health": 5
+            },
+            "renameByName": {}
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "powersupply_health"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Health"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ok": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "OK"
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": ".+",
+                      "result": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "powersupply_state"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "State"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "enabled": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "Enabled"
+                      }
+                    }
+                  },
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": ".+",
+                      "result": {
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "rack_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Rack"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "endpoint_ip"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Endpoint IP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "chassis_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Chassis"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "powersupply_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "PSU"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 112,
+      "type": "table",
+      "title": "PSU Capacity and Output",
+      "description": "Rated capacity, output enable state and current load ratio (output power / capacity) of each PSU.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (rack_id,endpoint_ip,powersupply_id) (carbide_hardware_health_hw_powersupply_capacity_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (rack_id,endpoint_ip,powersupply_id) (carbide_hardware_health_hw_powersupply_output_enabled_bool{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "100 * sum by (rack_id,endpoint_ip,powersupply_id) (carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\"ps[0-9]+_output_power\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}) / on (rack_id,endpoint_ip,powersupply_id) sum by (rack_id,endpoint_ip,powersupply_id) (carbide_hardware_health_hw_powersupply_capacity_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "rack_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Rack"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "endpoint_ip"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Endpoint IP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "powersupply_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "PSU"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Capacity"
+              },
+              {
+                "id": "unit",
+                "value": "watt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Output Enabled"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "On"
+                      },
+                      "0": {
+                        "color": "red",
+                        "index": 1,
+                        "text": "Off"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #C"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Load Ratio"
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "rack_id": 0,
+              "endpoint_ip": 1,
+              "powersupply_id": 2,
+              "Value #A": 3,
+              "Value #B": 4,
+              "Value #C": 5
+            },
+            "renameByName": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": 113,
+      "type": "timeseries",
+      "title": "PSU Load Trend",
+      "description": "Output divided by rated capacity.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "100 * sum by (rack_id,endpoint_ip,powersupply_id) (carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\"ps[0-9]+_output_power\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}) / on (rack_id,endpoint_ip,powersupply_id) sum by (rack_id,endpoint_ip,powersupply_id) (carbide_hardware_health_hw_powersupply_capacity_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "{{endpoint_ip}} {{powersupply_id}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 128,
+      "type": "row",
+      "title": "Power and Efficiency",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Average Power Load",
+      "description": "Mean load reported by selected shelves.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 37,
+        "w": 12,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "avg(carbide_hardware_health_hw_sensor_percent_percent{sensor_name=\"power_load\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 1,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Average Conversion Efficiency",
+      "description": "Mean conversion efficiency of selected shelves.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 37,
+        "w": 12,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "avg(carbide_hardware_health_hw_sensor_percent_percent{sensor_name=\"total_efficiency\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 1,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Total Input / Output Power",
+      "description": "Chassis total input and output power of each power shelf.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (endpoint_ip) (carbide_hardware_health_hw_sensor_power_watts{sensor_name=\"total_power_in\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})",
+          "legendFormat": "{{endpoint_ip}} input",
+          "editorMode": "code"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (endpoint_ip) (carbide_hardware_health_hw_sensor_power_watts{sensor_name=\"total_power_out\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})",
+          "legendFormat": "{{endpoint_ip}} output",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "PSU Output Power",
+      "description": "Output power of each PSU.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 41,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\"ps[0-9]+_output_power\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "{{endpoint_ip}} {{powersupply_id}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Shelf Power Utilization",
+      "description": "Output relative to rated power and the load reported by the shelf.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "100 * sum by (endpoint_ip) (carbide_hardware_health_hw_sensor_power_watts{sensor_name=\"total_power_out\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}) / on(endpoint_ip) sum by (endpoint_ip) (carbide_hardware_health_hw_chassis_max_power_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})",
+          "legendFormat": "{{endpoint_ip}} output/max",
+          "editorMode": "code"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_percent_percent{sensor_name=\"power_load\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})",
+          "legendFormat": "{{endpoint_ip}} power load",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMax": 100,
+            "axisSoftMin": 0
+          },
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "PSU Output Imbalance",
+      "description": "Output spread divided by mean output across selected modules.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 49,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "100 * (max by (endpoint_ip) (carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\"ps[0-9]+_output_power\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}) - min by (endpoint_ip) (carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\"ps[0-9]+_output_power\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})) / (avg by (endpoint_ip) (carbide_hardware_health_hw_sensor_power_watts{sensor_name=~\"ps[0-9]+_output_power\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}) > 0)",
+          "legendFormat": "{{endpoint_ip}} imbalance",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMax": 25,
+            "axisSoftMin": 0
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 129,
+      "type": "row",
+      "title": "Temperature and Fans",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "PSU Hotspot Temperature",
+      "description": "Hotspot temperature of each PSU.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 58,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_temperature_celsius{sensor_name=~\"ps[0-9]+_temp_hotspot\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "{{endpoint_ip}} {{powersupply_id}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMax": 90
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "BMC / Busbar Temperature",
+      "description": "BMC temperature and highest busbar temperature.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 58,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_temperature_celsius{sensor_name=~\"bmc_temp|max_busbar_temp\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))",
+          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMax": 85
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "PSU Fan Speed · Channel 1",
+      "description": "Measured RPM for channel 1. Interpret zero with channel configuration and module status.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 66,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_rotational_rpm{sensor_name=~\"ps[0-9]+_fan1\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "{{endpoint_ip}} {{powersupply_id}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "rotrpm",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 143,
+      "type": "timeseries",
+      "title": "PSU Fan Speed · Channel 2",
+      "description": "Measured RPM for channel 2. Interpret zero with channel configuration and module status.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 66,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_rotational_rpm{sensor_name=~\"ps[0-9]+_fan2\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "{{endpoint_ip}} {{powersupply_id}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "rotrpm",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 130,
+      "type": "row",
+      "title": "Input and Electrical Diagnostics",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 74,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Three-Phase Input Voltage",
+      "description": "Three-phase voltage of input feed A.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 75,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_voltage_volts{sensor_name=~\"voltage_in_A_[ABC]\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))",
+          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "volt",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Three-Phase Input Current",
+      "description": "Three-phase current of input feed A.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 75,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_current_amperes{sensor_name=~\"current_in_A_[ABC]\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))",
+          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "amp",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "BMC 12V Rail",
+      "description": "BMC 12V Rail",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 83,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_voltage_volts{sensor_name=\"bmc_12v\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))",
+          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "volt",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMax": 13,
+            "axisSoftMin": 11
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "BMC 3.3V Rail",
+      "description": "BMC 3.3V Rail",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 83,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_voltage_volts{sensor_name=\"bmc_3v3\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))",
+          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "volt",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMax": 3.6,
+            "axisSoftMin": 3
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 115,
+      "type": "timeseries",
+      "title": "Standby Output Voltage",
+      "description": "Standby output voltage of each PSU (ps*_standby_output_voltage).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 83,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_voltage_volts{sensor_name=~\"ps[0-9]+_standby_output_voltage\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "volt",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 116,
+      "type": "table",
+      "title": "Hot-Swap Circuit Readings",
+      "description": "The metric column indicates the unit for each reading.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 91,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, metric) (label_replace(({__name__=~\"carbide_hardware_health_hw_sensor_(voltage_volts|current_amperes|power_watts|temperature_celsius)\",sensor_name=~\"hotswap_.*\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})), \"metric\", \"$1\", \"__name__\", \"carbide_hardware_health_hw_sensor_(.*)\"))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "rack_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Rack"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "endpoint_ip"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Endpoint IP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sensor_name"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Sensor"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "metric"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Metric"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Latest Value"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "job": true,
+              "instance": true,
+              "source": true,
+              "endpoint_key": true,
+              "endpoint_mac": true,
+              "collector_type": true,
+              "serial_number": true
+            },
+            "indexByName": {
+              "rack_id": 0,
+              "endpoint_ip": 1,
+              "sensor_name": 2,
+              "Value": 4,
+              "metric": 3
+            },
+            "renameByName": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": 117,
+      "type": "table",
+      "title": "Sensor Ranges",
+      "description": "Minimum and maximum ranges reported by each sensor.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 91,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (rack_id,endpoint_ip,sensor_name) (carbide_hardware_health_hw_sensor_voltage_range_max_volts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}) or sum by (rack_id,endpoint_ip,sensor_name) (carbide_hardware_health_hw_sensor_current_range_max_amperes{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}) or sum by (rack_id,endpoint_ip,sensor_name) (carbide_hardware_health_hw_sensor_power_range_max_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}) or sum by (rack_id,endpoint_ip,sensor_name) (carbide_hardware_health_hw_sensor_temperature_range_max_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (rack_id,endpoint_ip,sensor_name) (carbide_hardware_health_hw_sensor_voltage_range_min_volts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}) or sum by (rack_id,endpoint_ip,sensor_name) (carbide_hardware_health_hw_sensor_current_range_min_amperes{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}) or sum by (rack_id,endpoint_ip,sensor_name) (carbide_hardware_health_hw_sensor_power_range_min_watts{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}) or sum by (rack_id,endpoint_ip,sensor_name) (carbide_hardware_health_hw_sensor_temperature_range_min_celsius{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "rack_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Rack"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "endpoint_ip"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Endpoint IP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sensor_name"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Sensor"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Range Max"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value #B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Range Min"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "rack_id": 0,
+              "endpoint_ip": 1,
+              "sensor_name": 2,
+              "Value #B": 3,
+              "Value #A": 4
+            },
+            "renameByName": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": 131,
+      "type": "row",
+      "title": "Energy and Trends",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 99,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 118,
+      "type": "stat",
+      "title": "Cumulative Input Energy",
+      "description": "Total cumulative input energy of selected modules.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 100,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum(carbide_hardware_health_hw_sensor_energyk_wh_kwh{sensor_name=~\"ps${powersupply_id:regex}_total_energy_in\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 1,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 119,
+      "type": "stat",
+      "title": "Input Energy Delta (Selected Range)",
+      "description": "Increase in cumulative input energy over the selected range (delta for a gauge; negative values clamped to 0 to avoid counter resets).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 100,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "clamp_min(sum(delta(carbide_hardware_health_hw_sensor_energyk_wh_kwh{sensor_name=~\"ps${powersupply_id:regex}_total_energy_in\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}[$__range])), 0)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 120,
+      "type": "stat",
+      "title": "Output Energy Delta (Selected Range)",
+      "description": "Increase in energy_out (joules) over the selected range, converted to kWh; negative values clamped to 0.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 100,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "clamp_min(sum(delta(carbide_hardware_health_hw_sensor_energy_joules_j{sensor_name=~\"ps[0-9]+_energy_out\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}[$__range])), 0) / 3600000",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 3,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 121,
+      "type": "stat",
+      "title": "Input Energy Delta (Selected Range, Joule-Based)",
+      "description": "Increase in energy_in (joules) over the selected range, converted to kWh; negative values clamped to 0.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 100,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "clamp_min(sum(delta(carbide_hardware_health_hw_sensor_energy_joules_j{sensor_name=~\"ps[0-9]+_energy_in\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}[$__range])), 0) / 3600000",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 3,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 122,
+      "type": "timeseries",
+      "title": "Cumulative Input Energy per PSU",
+      "description": "Cumulative energy from ps*_total_energy_in (kWh).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 104,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_energyk_wh_kwh{sensor_name=~\"ps${powersupply_id:regex}_total_energy_in\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})",
+          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 123,
+      "type": "timeseries",
+      "title": "Cumulative Input / Output Energy per PSU",
+      "description": "energy_in / energy_out (joules converted to kWh).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 104,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_sensor_energy_joules_j{sensor_name=~\"ps[0-9]+_energy_(in|out)\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"} / 3600000)",
+          "legendFormat": "{{endpoint_ip}} {{sensor_name}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 124,
+      "type": "table",
+      "title": "Energy Delta per PSU (Selected Range)",
+      "description": "Increase in energy_in / energy_out of each PSU over the selected range (kWh, negative values clamped to 0).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 112,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (rack_id, endpoint_ip, sensor_name) (clamp_min(delta(carbide_hardware_health_hw_sensor_energy_joules_j{sensor_name=~\"ps[0-9]+_energy_(in|out)\",rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"}[$__range]), 0) / 3600000)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "rack_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Rack"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "endpoint_ip"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Endpoint IP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sensor_name"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Sensor"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Range Delta"
+              },
+              {
+                "id": "unit",
+                "value": "kwatth"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "job": true,
+              "instance": true,
+              "source": true,
+              "endpoint_key": true,
+              "endpoint_mac": true,
+              "collector_type": true,
+              "serial_number": true,
+              "chassis_id": true,
+              "model": true,
+              "physical_context": true,
+              "powersupply_id": true
+            },
+            "indexByName": {
+              "rack_id": 0,
+              "endpoint_ip": 1,
+              "sensor_name": 2,
+              "Value": 3
+            },
+            "renameByName": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": 150,
+      "type": "row",
+      "title": "Collection Diagnostics",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 120,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 101,
+          "type": "stat",
+          "title": "Endpoint Discovery and Assignment (Global)",
+          "description": "All device types, independent of filters. Discovery and assignment counts are separate.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 121,
+            "w": 8,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "max by (status) (carbide_hardware_health_discovery_endpoints{status=\"discovered\"}) or sum by (status) (carbide_hardware_health_discovery_endpoints{status=\"sharded\"})",
+              "legendFormat": "{{status}}",
+              "editorMode": "code",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "blue"
+                  }
+                ]
+              },
+              "color": {
+                "mode": "thresholds"
+              },
+              "noValue": "No data"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 102,
+          "type": "stat",
+          "title": "Objects by Collector",
+          "description": "Latest object counts by collector for the selected devices.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 8,
+            "y": 121,
+            "w": 8,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (collector_type) (carbide_hardware_health_monitored_entities{rack_id=~\"$rack_id\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))",
+              "legendFormat": "{{collector_type}}",
+              "editorMode": "code",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "blue"
+                  }
+                ]
+              },
+              "color": {
+                "mode": "thresholds"
+              },
+              "noValue": "No data"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Sensor Fetch Failures",
+          "description": "Estimated increase in the selected period.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 16,
+            "y": 121,
+            "w": 8,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum(increase(carbide_hardware_health_collector_fetch_failures_total{collector_type=\"sensor_collector\",rack_id=~\"$rack_id\"}[$__range]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))",
+              "legendFormat": "",
+              "editorMode": "code",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "blue"
+                  }
+                ]
+              },
+              "color": {
+                "mode": "thresholds"
+              },
+              "noValue": "No data"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 103,
+          "type": "timeseries",
+          "title": "Collector Refresh Rate",
+          "description": "Grouped by collector for the selected devices.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 125,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "sum by (collector_type) (rate(carbide_hardware_health_collector_refresh_total{rack_id=~\"$rack_id\"}[$__rate_interval]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"}))",
+              "legendFormat": "{{collector_type}}",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "custom": {
+                "lineWidth": 1,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false
+              },
+              "noValue": "No data",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 104,
+          "type": "timeseries",
+          "title": "Collection Loop Duration P95",
+          "description": "Grouped by collector for the selected devices.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 125,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "histogram_quantile(0.95, sum by (le, collector_type) (rate(carbide_hardware_health_collector_iteration_seconds_bucket{rack_id=~\"$rack_id\"}[$__rate_interval]) and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})))",
+              "legendFormat": "{{collector_type}}",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "lineWidth": 1,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false
+              },
+              "noValue": "No data",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 105,
+          "type": "timeseries",
+          "title": "Component Duration P95 (Global)",
+          "description": "All devices and components, independent of filters.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 133,
+            "w": 24,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "histogram_quantile(0.95, sum by (le, component_kind, component_name) (rate(carbide_hardware_health_component_duration_seconds_bucket[$__rate_interval])))",
+              "legendFormat": "{{component_kind}} / {{component_name}}",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "lineWidth": 1,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false
+              },
+              "noValue": "No data",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 9,
+          "type": "stat",
+          "title": "Latest BMC Reset",
+          "description": "Latest BMC reset among selected shelves.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 141,
+            "w": 12,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "max(carbide_hardware_health_hw_manager_last_reset_seconds{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"} and on (rack_id, endpoint_key) group by (rack_id, endpoint_key) (carbide_hardware_health_hw_powersupply_status_state{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\"})) * 1000",
+              "legendFormat": "",
+              "editorMode": "code",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dateTimeAsIso",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "blue"
+                  }
+                ]
+              },
+              "color": {
+                "mode": "thresholds"
+              },
+              "noValue": "No data"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "auto",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 114,
+          "type": "timeseries",
+          "title": "Fan Target Percentage",
+          "description": "Target percentage reported by the BMC. Refer to the fan channels for measured RPM.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 141,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${DS_PROMETHEUS}"
+              },
+              "expr": "max by (rack_id, endpoint_ip, sensor_name, powersupply_id) (carbide_hardware_health_hw_powersupply_fan_speed_target_percentage{rack_id=~\"$rack_id\",endpoint_ip=~\"$endpoint_ip\",powersupply_id=~\"$powersupply_id\"})",
+              "legendFormat": "{{endpoint_ip}} {{powersupply_id}}",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "custom": {
+                "lineWidth": 1,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false
+              },
+              "noValue": "No data",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "id": null
+}

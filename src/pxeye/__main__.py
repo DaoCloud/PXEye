@@ -72,6 +72,7 @@ def main():
     server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler)
     server.app = app
     start_boot_service(app, config, int(os.environ.get("PORT", "8080")))
+    app.monitoring.start_sampler()
     server.serve_forever()
 
 

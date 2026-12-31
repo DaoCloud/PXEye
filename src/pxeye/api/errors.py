@@ -14,6 +14,7 @@ from pxeye.clients.errors import (
 )
 from pxeye.services.action_gateway import ActionDenied
 from pxeye.services.install_mode import ModeForbidden
+from pxeye.services.monitoring import MonitoringConflict
 from pxeye.services.resources import ImportReadbackError
 
 
@@ -28,6 +29,8 @@ def failure(error, *, method, path, request_id=None):
         status, code, message = 502, "REDFISH_REQUEST_FAILED", str(error)
     elif isinstance(error, (ModeForbidden, ActionDenied)):
         status, code, message = 409, error.code, error.message
+    elif isinstance(error, MonitoringConflict):
+        status, code, message = 409, "REVISION_CONFLICT", str(error)
     elif isinstance(error, ImportReadbackError):
         status, code, message = 502, "IMPORT_READBACK_FAILED", str(error)
     elif isinstance(error, ConfigurationError):

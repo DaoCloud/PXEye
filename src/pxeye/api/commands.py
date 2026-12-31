@@ -14,6 +14,15 @@ class CommandRoutes:
         }
         if path in deployment_actions:
             return self.respond(202, deployment_actions[path](body))
+        if path.startswith("/api/monitoring/"):
+            return self.respond(
+                200,
+                self.app.monitoring.command(
+                    path.removeprefix("/api/monitoring/"),
+                    body,
+                    "operator@" + self.client_address[0],
+                ),
+            )
         if (
             path not in ("/api/site", "/api/logout")
             and not self.app.readiness()["business_available"]
@@ -33,7 +42,9 @@ class CommandRoutes:
         if path == "/api/device-plans/save" and "registration" in body:
             from pxeye.services.registration import register
 
-            return self.respond(200, self.app.plan(lambda: register(self.app.equipment, body)))
+            return self.respond(
+                200, self.app.plan(lambda: register(self.app.equipment, body, session["token"]))
+            )
         if path.startswith("/api/equipment-planning/"):
             from pxeye.services.equipment_planning import EquipmentPlanning
             from pxeye.services.interface_planning import InterfacePlanning

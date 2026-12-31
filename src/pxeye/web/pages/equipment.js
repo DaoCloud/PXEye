@@ -112,6 +112,7 @@ function equipmentMatches(row) {
         row.serial,
         row.name,
         row.registration?.bmc_ip,
+        row.registration?.bmc_mac,
         row.registration?.management_ip,
         ...row.ports.flatMap((p) => [
           p.mac_address,
@@ -141,6 +142,30 @@ function equipmentSetSelection(ids) {
   );
   state.planSelection = equipmentSelectedServers().map((d) => d.serial);
 }
+function eqAction(label, action, reason = "", primary = false, extra = "") {
+  const hint = reason
+    ? `disabled title="${esc(reason)}" aria-label="${esc(label + "，" + reason)}"`
+    : "";
+  return button(label, action, primary, extra + " " + hint);
+}
+function eqMenu(label, content, reason = "") {
+  if (reason)
+    return `<span title="${esc(reason)}"><button class="button eq-trigger" disabled aria-label="${esc(label + "，" + reason)}">${esc(label)}</button></span>`;
+  return `<details class="eq-menu" name="equipment-actions"><summary class="button eq-trigger">${esc(label)}</summary><div>${content}</div></details>`;
+}
+observeUI("click", "equipment.js", ({ target }) => {
+  for (const menu of document.querySelectorAll(".eq-menu[open]")) {
+    if (!menu.contains(target) || target.closest("button")) menu.open = false;
+  }
+});
+observeUI("keydown", "equipment.js", (event) => {
+  if (event.key !== "Escape") return;
+  const menu = document.querySelector(".eq-menu[open]");
+  if (menu) {
+    menu.open = false;
+    menu.querySelector("summary").focus();
+  }
+});
 function devicePage() {
   if (state.deviceView === "management-addresses") state.deviceView = "managed";
   const data = state.equipment,
@@ -200,7 +225,28 @@ function devicePage() {
           d.status !== "registered" &&
           !d.address_only,
       );
-  body += `<div class="equipment-batch-bar"><span>已选 ${selected} 台</span><div class="live-tools">${button("导出设备网卡列表", "eq-export-interfaces", false, exportable ? "" : "disabled")}${button("一键匹配", "planning-match", false, matchable ? "" : "disabled")}${button("更新 BMC 地址", "eq-batch-bmc", true, disabled)}${button("更新管理地址", "eq-batch-management", false, disabled)}${button("刷新设备详情", "eq-batch-refresh", false, disabled)}</div></div>`;
+  const needSelection = selected ? "" : "请先勾选设备";
+  const reason = disabled
+    ? needSelection || "已登记设备请通过地址管理修改资料"
+    : "";
+  const more =
+    eqAction(
+      "一键匹配",
+      "planning-match",
+      matchable
+        ? ""
+        : needSelection ||
+            (state.equipmentPlanningMatching
+              ? "正在匹配"
+              : "请选择最多 50 台支持规划匹配的设备"),
+    ) +
+    eqAction("更新管理地址", "eq-batch-management", reason) +
+    eqAction(
+      "导出设备网卡列表",
+      "eq-export-interfaces",
+      exportable ? "" : "请选择 1 至 50 台已有规划的计算服务器",
+    );
+  body += `<div class="equipment-batch-bar"><span>已选 ${selected} 台</span><div class="live-tools">${eqAction("更新 BMC 地址", "eq-batch-bmc", reason, true)}${eqAction("刷新设备详情", "eq-batch-refresh", reason)}${monBatchActions()}${eqMenu("更多操作", more)}</div></div>`;
   const rows = visible.map((d) => {
     const server = d.kind === "server" && !d.address_only,
       native = state.resources?.devices.find((x) => x.serial === d.serial);
@@ -236,7 +282,7 @@ function devicePage() {
             ),
           )}</details>`
         : ""
-    }</td><td>${equipmentManagementAddresses(d)}</td><td>${equipmentBmcAddresses(d, native)}</td><td>${badge(status)}</td><td>${esc(d.rack_id || "—")}</td><td><div class="device-row-actions">${button("地址管理", registered ? "eq-registration-edit" : "address-device", false, eqAttr(d.id))}${server ? button("系统配置", registered ? "eq-registration-plan" : "device-edit", false, eqAttr(registered ? d.id : d.legacy_id)) : registered || d.address_only ? "" : button("查看", "eq-detail", false, eqAttr(d.id))}</div></td><td>${equipmentOnline(d)}</td></tr>`;
+    }</td><td>${equipmentManagementAddresses(d)}</td><td>${equipmentBmcAddresses(d, native)}</td><td>${badge(status)}</td><td>${monDeviceCell(d)}</td><td>${esc(d.rack_id || "—")}</td><td><div class="device-row-actions">${button("地址管理", registered ? "eq-registration-edit" : "address-device", false, eqAttr(d.id))}${server ? button("系统配置", registered ? "eq-registration-plan" : "device-edit", false, eqAttr(registered ? d.id : d.legacy_id)) : registered || d.address_only ? "" : button("查看", "eq-detail", false, eqAttr(d.id))}${monRowAction(d)}</div></td><td>${equipmentOnline(d)}</td></tr>`;
   });
   return (
     body +
@@ -248,6 +294,7 @@ function devicePage() {
         "管理地址",
         "BMC 地址",
         "纳管状态",
+        "硬件监控",
         "机柜",
         "操作",
         "在线",
@@ -592,12 +639,39 @@ const registrationTemplate = "/api/equipment/registration-template";
 const registrationNote =
   '<div class="live-note">保存和导入仅登记资料，不连接设备、不下发地址、不启动装机。</div>';
 
-function registrationDialog(d) {
-  const r = d?.registration || {};
+function controllerMacField(value, interfaces = []) {
+  if (!interfaces.length)
+    return eqText(
+      "controller-mac",
+      "控制器 MAC",
+      value,
+      'placeholder="启用监控前填写或读取"',
+    );
+  const previous = value && !interfaces.some((nic) => nic.mac === value);
+  return selectField(
+    "eq-controller-mac",
+    "控制器管理口",
+    [
+      ["", "请选择管理口（网口名称 · IPv4 · MAC）"],
+      ...(previous ? [[value, "本次未读到原 MAC · " + value]] : []),
+      ...interfaces.map(({ name, ips, mac }) => [
+        mac,
+        [name || "未命名网口", ips.join("、") || "未报告 IPv4", mac].join(
+          " · ",
+        ),
+      ]),
+    ],
+    value,
+  );
+}
+
+function registrationDialog(d, initial = {}) {
+  const r = d?.registration || initial;
+  const discoveryRegistration = Boolean(d?.discovery_registration);
   state.wizard = { resource: "registration", registration: r };
   modal(
-    d ? "地址管理" : "新增设备",
-    d ? "修改登记信息" : "带 * 为必填项",
+    d && !discoveryRegistration ? "地址管理" : "新增设备",
+    d && !discoveryRegistration ? "修改登记信息" : "带 * 为必填项",
     '<div class="live-editor-grid">' +
       selectField(
         "eq-kind",
@@ -624,6 +698,7 @@ function registrationDialog(d) {
         'placeholder="已有的主机 IPv4"',
       ) +
       eqText("rack", "机柜", r.rack_id) +
+      controllerMacField(r.bmc_mac) +
       '</div><details class="subsection"><summary>控制器凭据（' +
       (r.credential_present ? "已保存，留空保留" : "选填") +
       '）</summary><div class="live-editor-grid">' +
@@ -635,22 +710,28 @@ function registrationDialog(d) {
         'type="password" autocomplete="new-password"',
       ) +
       "</div></details>" +
-      (r.serial
-        ? ""
-        : '<div class="live-tools">' +
-          button("读取序列号", "eq-register-serial") +
-          '<span class="live-small">使用控制器凭据，只读查询 BMC / PMC。</span></div>') +
+      '<div class="live-tools" id="eq-read-identity">' +
+      button("读取设备信息", "eq-register-serial") +
+      '<span class="live-small">使用控制器凭据，只读查询 BMC / PMC。</span></div>' +
       registrationNote +
       eqError(),
     button("取消", "close") + button("保存", "eq-register", true),
   );
   const kind = $("#eq-kind");
-  kind.disabled = Boolean(d);
+  kind.disabled = Boolean(d) && !discoveryRegistration;
   const update = () => {
     $("#eq-management").closest("label").hidden = kind.value !== "server";
+    const supported = ["server", "switch", "power_shelf"].includes(kind.value);
+    $("#eq-controller-mac").closest("label").hidden = !supported;
+    $("#eq-read-identity").style.display = supported || !r.serial ? "" : "none";
   };
   const clearLookup = () => {
+    const mac = $("#eq-controller-mac");
+    if (mac.tagName === "SELECT")
+      mac.closest("label").outerHTML = controllerMacField("");
+    else mac.value = "";
     if (
+      !r.serial &&
       state.wizard?.readSerial &&
       $("#eq-serial").value === state.wizard.readSerial
     )
@@ -665,61 +746,167 @@ function registrationDialog(d) {
 }
 
 function registrationImport() {
-  state.wizard = { resource: "registration-import" };
+  const w = (state.wizard = { resource: "registration-import" });
   modal(
     "导入设备",
     "Excel · 最多 5000 台，1 MiB",
     '<div class="live-form"><a class="link-button" href="' +
       registrationTemplate +
       '">下载设备模板</a><label class="live-upload">选择 Excel 文件<input id="eq-file" type="file" accept=".xlsx"></label></div>' +
-      '<p class="live-small">设备类型填写计算服务器、NVSwitch、电源框或 DPU。序列号可留空，导入后可在地址管理中读取。管理地址仅适用于计算服务器。凭据可留空，含密码的文件请妥善保管。</p>' +
+      '<p class="live-small">支持旧版模板。序列号和 BMC / PMC MAC 可留空。管理地址仅适用于计算服务器。账号和密码请同时填写或同时留空。</p>' +
       registrationNote +
+      '<p id="eq-checking" role="status"></p>' +
       eqError(),
-    button("取消", "close") + button("预览", "eq-register-preview", true),
+    button("取消", "close"),
   );
+  const input = $("#eq-file");
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    input.disabled = true;
+    $("#eq-checking").textContent = "正在检查设备清单…";
+    $("#resource-error").textContent = "";
+    try {
+      if (!/\.xlsx$/i.test(file.name) || file.size > 1048576)
+        throw Error("请选择不超过 1 MiB 的 .xlsx 文件。");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 8192)
+        binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      if (state.wizard !== w) return;
+      w.xlsx = btoa(binary);
+      w.filename = file.name;
+      const data = await api("/api/device-plans/save", {
+        registration: { xlsx: w.xlsx, preview: true },
+      });
+      if (state.wizard !== w) return;
+      Object.assign(w, data);
+      registrationResults(w);
+    } catch (error) {
+      if (state.wizard !== w) return;
+      input.disabled = false;
+      input.value = "";
+      $("#eq-checking").textContent = "";
+      $("#resource-error").textContent = error.message;
+    }
+  };
 }
 
-async function registrationPreview() {
-  const w = state.wizard,
-    file = $("#eq-file").files[0];
-  if (!file || !/\.xlsx$/i.test(file.name) || file.size > 1048576)
-    throw Error("请选择不超过 1 MiB 的 .xlsx 文件。");
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 8192)
-    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  const xlsx = btoa(binary);
-  const { rows } = await api("/api/device-plans/save", {
-    registration: { xlsx, preview: true },
-  });
-  if (state.wizard !== w) return;
-  w.xlsx = xlsx;
-  modal(
-    "确认导入设备",
-    "共 " + rows.length + " 台，尚未保存",
-    table(
-      ["类型", "序列号", "BMC / PMC", "管理地址", "机柜", "凭据"],
-      rows.map(
-        (r) =>
-          "<tr>" +
-          [
-            equipmentKinds[r.kind],
-            r.serial,
-            r.bmc_ip,
-            r.management_ip,
-            r.rack_id,
-            r.credential_present ? "已填写" : "",
-          ]
-            .map((v) => "<td>" + esc(v || "—") + "</td>")
-            .join("") +
-          "</tr>",
-      ),
-    ) +
-      registrationNote +
-      eqError(),
-    button("重新选择", "eq-choose-import") +
-      button("确认导入", "eq-register", true),
+function registrationReport(rows) {
+  const records = [
+    ["Excel 行号", "设备类型", "BMC / PMC 地址", "序列号", "未导入原因"],
+    ...rows
+      .filter((r) => r.status === "issue")
+      .map((r) => [r.line, r.kind, r.bmc_ip, r.serial, r.reason]),
+  ];
+  const quote = (value) => {
+    const text = String(value ?? "").replace(/[\r\n\t]/g, " ");
+    return (
+      '"' +
+      (/^\s*[=+@-]/.test(text) ? "'" : "") +
+      text.replaceAll('"', '""') +
+      '"'
+    );
+  };
+  const blob = new Blob(
+    ["\ufeff", records.map((row) => row.map(quote).join(",")).join("\r\n")],
+    { type: "text/csv;charset=utf-8" },
   );
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "设备导入问题清单.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function registrationResults(w) {
+  const labels = {
+    all: "全部",
+    ready: "可导入",
+    saved: "已导入",
+    exists: "已登记",
+    issue: "需处理",
+  };
+  const colors = {
+    ready: "green",
+    saved: "green",
+    exists: "gray",
+    issue: "red",
+  };
+  const order = ["issue", "exists", w.done ? "saved" : "ready"];
+  const rows = order.flatMap((key) => w.rows.filter((r) => r.status === key));
+  const counts = { all: rows.length };
+  for (const key of order)
+    counts[key] = rows.filter((r) => r.status === key).length;
+  modal(
+    w.done ? "导入完成" : "检查导入设备",
+    w.filename + " / " + w.sheet,
+    '<div class="live-tools" id="eq-import-tabs"></div><div id="eq-import-table"></div><div class="live-tools" id="eq-import-pages"></div>' +
+      (w.done
+        ? `<p>已导入 ${counts.saved} 台，跳过已登记 ${counts.exists} 台，需处理 ${counts.issue} 台。</p>`
+        : '<p class="live-small">筛选仅影响展示。确认后导入全部通过检查的设备，保留已有资料和凭据。仅登记到 PXEye，不连接设备或下发配置。</p>') +
+      eqError(),
+    (counts.issue
+      ? '<button class="link-button" id="eq-report">下载问题清单</button>'
+      : "") +
+      button("重新选择文件", "eq-choose-import") +
+      (w.done
+        ? button("完成", "close", true)
+        : button("取消", "close") +
+          button(
+            "导入 " + counts.ready + " 台设备",
+            "eq-register",
+            true,
+            counts.ready ? "" : "disabled",
+          )),
+  );
+  $("#overlay-root .modal").classList.add("registration-review");
+  if (counts.issue) $("#eq-report").onclick = () => registrationReport(rows);
+  function show(filter = "all", page = 0) {
+    const visible =
+      filter === "all" ? rows : rows.filter((r) => r.status === filter);
+    const tabs = $("#eq-import-tabs");
+    tabs.innerHTML = ["all", ...order.slice().reverse()]
+      .map(
+        (key) =>
+          `<button class="button ${filter === key ? "primary" : ""}" aria-pressed="${filter === key}" data-filter="${key}">${labels[key]} ${counts[key]}</button>`,
+      )
+      .join("");
+    tabs.onclick = (e) => {
+      if (e.target.dataset.filter) show(e.target.dataset.filter);
+    };
+    const start = page * 50;
+    $("#eq-import-table").innerHTML = table(
+      [
+        "行号",
+        "设备类型",
+        "BMC / PMC 地址与 MAC",
+        "序列号",
+        "机柜 / 管理地址",
+        "凭据",
+        "检查结果",
+      ],
+      visible.slice(start, start + 50).map(
+        (
+          r,
+        ) => `<tr><td>${r.line}</td><td>${esc(registrationKinds.find(([key]) => key === r.kind)?.[1] || r.kind || "—")}</td>
+      <td>${esc(r.bmc_ip || "—")}<span class="live-small">${esc(r.bmc_mac || "")}</span></td>
+      <td>${esc(r.serial || "—")}</td><td>${esc(r.rack_id || "—")}<span class="live-small">${esc(r.management_ip || "")}</span></td>
+      <td>${r.credential_present == null ? "—" : r.credential_present ? "已填写" : "未填写"}</td>
+      <td>${badge(labels[r.status], colors[r.status])}<span class="live-small">${esc(r.reason)}</span></td></tr>`,
+      ),
+    );
+    const pages = $("#eq-import-pages");
+    pages.innerHTML =
+      visible.length > 50
+        ? `<button class="button" ${page ? "" : "disabled"}>上一页</button>第 ${page + 1} / ${Math.ceil(visible.length / 50)} 页<button class="button" ${start + 50 >= visible.length ? "disabled" : ""}>下一页</button>`
+        : "";
+    if (pages.children.length) {
+      pages.firstElementChild.onclick = () => show(filter, page - 1);
+      pages.lastElementChild.onclick = () => show(filter, page + 1);
+    }
+  }
+  show();
 }
 
 function registrationFields() {
@@ -729,6 +916,7 @@ function registrationFields() {
       kind: $("#eq-kind").value,
       serial: $("#eq-serial").value,
       bmc_ip: $("#eq-ip").value,
+      bmc_mac: $("#eq-controller-mac").value,
       rack_id: $("#eq-rack").value,
       management_ip:
         $("#eq-kind").value === "server" ? $("#eq-management").value : "",
@@ -744,21 +932,78 @@ async function registrationReadSerial() {
   $("#resource-error").textContent = "";
   if (!w.registration.credential_present && !request.device.password)
     $("#eq-password").closest("details").open = true;
-  const { serial } = await api("/api/equipment/registration-serial", request);
+  const { serial, interfaces, matched_mac } = await api(
+    "/api/equipment/registration-serial",
+    request,
+  );
   if (state.wizard !== w) return;
   if (JSON.stringify(request) !== JSON.stringify(registrationFields()))
     throw Error("登记信息已变化，请重新读取。");
   w.readSerial = serial;
   $("#eq-serial").value = serial;
-  toast("已读取序列号，保存后生效");
+  if (interfaces) {
+    const current = request.device.bmc_mac
+      .trim()
+      .toLowerCase()
+      .replaceAll("-", ":");
+    $("#eq-controller-mac").closest("label").outerHTML = controllerMacField(
+      matched_mac || current,
+      matched_mac ? [] : interfaces,
+    );
+    if (matched_mac) {
+      return toast(
+        current && current !== matched_mac
+          ? "已按控制器 IP 更新 MAC，请核对后保存。"
+          : "已读取设备信息并按控制器 IP 匹配管理口。",
+      );
+    }
+    const field = $("#eq-controller-mac");
+    if (interfaces.length) {
+      field.closest("label").style.gridColumn = "1 / -1";
+      field.focus();
+      return toast(
+        current && !interfaces.some((nic) => nic.mac === current)
+          ? "原 MAC 不在本次读取结果中，请核对并选择管理口。"
+          : "无法按控制器 IP 唯一匹配，请确认管理口。",
+      );
+    }
+    if (!field.value) {
+      field.focus();
+      return toast("已读取序列号，请手动填写控制器 MAC。");
+    }
+  }
+  toast("已读取设备信息，保存后生效");
 }
 
 async function saveRegistration() {
   const w = state.wizard;
-  const registration = w.xlsx
-    ? { xlsx: w.xlsx, preview: false }
-    : registrationFields();
-  const result = await api("/api/device-plans/save", { registration });
+  if (w.resource === "registration-import") {
+    if (w.done || !w.ticket || !w.rows.some((r) => r.status === "ready"))
+      return;
+    const result = await api("/api/device-plans/save", {
+      registration: { xlsx: w.xlsx, preview: false, ticket: w.ticket },
+    });
+    const devices = state.equipment?.devices;
+    if (devices) {
+      const ids = new Set(devices.map((d) => d.id));
+      for (const row of result.rows)
+        if (row.device && !ids.has(row.device.id)) devices.push(row.device);
+      render();
+    }
+    if (state.wizard === w) {
+      Object.assign(w, {
+        rows: result.rows,
+        done: true,
+        xlsx: null,
+        ticket: null,
+      });
+      registrationResults(w);
+    } else toast("已导入 " + result.count + " 台设备");
+    return;
+  }
+  const result = await api("/api/device-plans/save", {
+    registration: registrationFields(),
+  });
   if (state.wizard === w) close();
   toast("已保存 " + result.count + " 台设备");
   try {
@@ -1049,6 +1294,19 @@ async function equipmentPinPreview(id) {
 function equipmentIdentify(id) {
   const row = state.equipment?.endpoints.find((a) => a.interface_id === id);
   if (!row) throw Error("端点已变化，请刷新设备页。");
+  if (["switch", "power_shelf"].includes(row.kind)) {
+    return registrationDialog(
+      { discovery_registration: true },
+      {
+        kind: row.kind,
+        serial: "",
+        bmc_ip: equipmentDiscoveryAddresses(row)[0],
+        bmc_mac: row.mac_address,
+        rack_id: "",
+        credential_present: false,
+      },
+    );
+  }
   state.wizard = { resource: "eq-identify", endpoint: row };
   modal(
     "获取设备信息",
@@ -1322,7 +1580,6 @@ registerActions(
     "eq-choose-template",
     "eq-register",
     "eq-register-serial",
-    "eq-register-preview",
     "eq-registration-edit",
     "eq-registration-plan",
     "eq-detail",
@@ -1378,8 +1635,6 @@ registerActions(
         case "eq-choose-template":
           window.location.href = registrationTemplate;
           return;
-        case "eq-register-preview":
-          return await busy(registrationPreview);
         case "eq-register-serial":
           return await busy(registrationReadSerial);
         case "eq-register":

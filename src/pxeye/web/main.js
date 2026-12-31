@@ -36,6 +36,7 @@ registerPage("network", networkPage);
 registerPage("profiles", profilePage);
 registerPage("site", sitePage);
 registerPage("nico", nicoClusterPage);
+registerPage("monitoring", monitoringPage);
 observeUI("click", "navigation", async (e) => {
   const page = e.target.closest("[data-page]");
   if (page) {

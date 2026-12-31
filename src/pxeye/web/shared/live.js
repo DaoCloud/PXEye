@@ -19,12 +19,13 @@ const labels = {
   profiles: "安装方案",
   site: "站点设置",
   nico: "NICo 集群",
+  monitoring: "硬件监控",
 };
 const groups = [
   ["总览", ["topology"]],
   ["装机", ["tasks"]],
   ["资源", ["devices", "localInventory", "instances", "os", "network"]],
-  ["配置", ["profiles", "site", "nico"]],
+  ["配置", ["profiles", "site", "nico", "monitoring"]],
 ];
 const statuses = {
   queued: "待执行",
@@ -58,7 +59,7 @@ const installModeLabel = (mode) => (mode === "http" ? "HTTP 引导装机（PXEye
 const httpModeSite = () => state.readiness?.install_mode === "http";
 // Pages that stay usable without a connected NICo Core.
 const coreFreePage = (id) =>
-  ["nico", "site"].includes(id) || (id === "localInventory" && httpModeSite());
+  ["nico", "site", "monitoring"].includes(id) || (id === "localInventory" && httpModeSite());
 let state = {
   page: "topology",
   resources: null,
@@ -109,10 +110,10 @@ function toast(text) {
   setTimeout(() => $("#toast").classList.remove("visible"), 6000);
 }
 const pendingReads = new Map();
-async function api(path, body) {
+async function api(path, body, { readOnly = false } = {}) {
   if (!body && pendingReads.has(path)) return pendingReads.get(path);
   const request = (async () => {
-    const controller = !body ? new AbortController() : null;
+    const controller = !body || readOnly ? new AbortController() : null;
     const timer = controller
       ? setTimeout(() => controller.abort(), 20000)
       : null;
@@ -129,7 +130,15 @@ async function api(path, body) {
         credentials: "same-origin",
         ...(controller ? { signal: controller.signal } : {}),
       });
-      const data = await result.json();
+      const data = await result.json().catch((cause) => {
+        if (!(cause instanceof SyntaxError)) throw cause;
+        const hint = body && !readOnly
+          ? "操作结果未知，请先核对当前状态，避免重复提交。"
+          : "请检查服务连接。";
+        const error = Error(`服务返回了非 JSON 响应（HTTP ${result.status}）。${hint}`);
+        error.status = result.status;
+        throw error;
+      });
       if (!result.ok) {
         const message = data.error || "请求失败";
         const error = Error(result.status >= 500 && data.request_id ? `${message} 错误编号：${data.request_id}` : message);
@@ -271,13 +280,13 @@ async function load() {
   );
   if (["topology", "network", "instances", "devices", "localInventory"].includes(state.page))
     await refreshPage(state.page);
-  if (["nico", "site"].includes(state.page)) await refreshPage(state.page);
+  if (["nico", "site", "monitoring"].includes(state.page)) await refreshPage(state.page);
 }
 async function refreshPage(page = state.page) {
   const sections = {
     topology: ["equipment", "network", "topologyLayout"],
     tasks: ["tasks", "batches", "resources"],
-    devices: ["resources", "equipment", "equipmentPlanning", "network"],
+    devices: ["resources", "equipment", "equipmentPlanning", "network", "monitorConfig"],
     localInventory: ["localInventory"],
     instances: ["instances"],
     os: ["os"],
@@ -285,6 +294,7 @@ async function refreshPage(page = state.page) {
     network: ["network", "equipment"],
     site: ["site"],
     nico: ["nico"],
+    monitoring: ["monitoring"],
   };
   await Promise.allSettled(
     (sections[page] || []).map((key) => readSection(key, sectionReads[key])),
@@ -722,6 +732,7 @@ function render() {
       profiles: ["profiles"],
       network: ["network", "equipment"],
       site: ["site"],
+      monitoring: ["monitoring"],
     }[state.page] || [];
   const errors = keys
     .filter((key) => state.readErrors?.[key])

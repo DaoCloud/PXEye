@@ -4,8 +4,8 @@ language: en
 title: Device management
 description: Device plans, discovery, enrollment, address updates and server system configuration.
 navigation_group: resources
-updated_at: "2026-11-10"
-product_version: "0.22.14"
+updated_at: "2026-12-17"
+product_version: "0.22.16"
 ---
 
 # Device management
@@ -25,6 +25,8 @@ Open **Resources → Device management (资源 → 设备管理)** to import arr
 Device arrival plans are stored separately. Continue the existing discovery, authentication and enrollment steps after import; imported plans do not automatically become managed devices. See section 6 for five-column interface plans.
 
 Device plans is the last tab. Search by SN, IP, MAC or rack.
+
+The managed devices toolbar keeps **Update BMC address** and **Refresh device details** visible. Open **More actions** for plan matching, management address updates and NIC export. Select only power shelves or NVSwitch devices to use **Hardware monitoring** in bulk, or use the action on an individual row. See [Hardware monitoring](hardware-monitoring.md).
 
 ## 2. Field values
 
@@ -89,7 +91,11 @@ Under **Address management → Plan address (地址管理 → 规划地址)**, v
 2. Select **Validate and preview (校验并预览)** and review new, updated, unchanged and invalid rows. Correct errors and preview again.
 3. Select **Save imported plans (保存导入规划)**. Use **Edit plan** to change a row. Its SN can be changed only while it has no hardware-linked interface plan.
 
-**Import devices / Download template (导入设备 / 下载模板)** uses the same 14-column template without a type-selection step. A file may mix all three types. Import only saves **Device plans**; it does not enroll devices, synchronize NICo declarations or apply addresses. **New device (新增设备)** still accepts one device by type.
+### Register devices in bulk
+
+Download the registration template under **Managed devices → Import devices**. A file can contain servers, NVSwitches, power shelves and DPUs. Device type and controller address are required. The BMC / PMC MAC column after the controller address is optional. The older seven-column template is still supported. Only servers accept a management address. Enter both credentials or leave both blank. Protect files containing passwords.
+
+Select a file to check each original Excel row. Filters only change the view. Confirmation rechecks the eligible rows and saves those that still pass. Matching registrations are skipped and existing credentials are preserved. Download the issue report without credentials, correct the original workbook and upload it again. Registration only saves local PXEye data. It does not contact devices or NICo or enable monitoring.
 
 ### Discover and enroll
 
@@ -149,7 +155,7 @@ After enrolling the server with SN `SERVER-1`, matching selects `02:00:00:00:00:
 
 1. Retrieve server information in **Discovered devices**, select servers and click **Export device interface list (导出设备网卡列表)**. Managed servers can also be selected for export; select 1–50 per export.
 2. The file is named `device-interfaces.xlsx`, with one row per collected host port (MAC); multi-port adapters have separate rows per port. Leading columns show location, physical port, speed, link status, PCI address, vendor and model. Additional inventory fields are listed below. The header and SN/MAC columns are frozen, with green headers, wide columns, larger text and cell borders.
-3. Keep `serial,mac,ip,subnet,gateway`. Fill in `ip,subnet,gateway`, then use **Import devices** or **Import plans** to upload, preview and save. Other columns are informational: editing them cannot change hardware facts. Existing five-column CSV and six-column files with `pci_address` remain supported.
+3. Keep `serial,mac,ip,subnet,gateway`. Fill in `ip,subnet,gateway`, then use **Import plans** to upload, preview and save. Other columns are informational: editing them cannot change hardware facts. Existing five-column CSV and six-column files with `pci_address` remain supported.
 4. Managed servers receive updates in the existing device interface structure and **System configuration**. Reopening the same device shows each MAC's IP, subnet and gateway; subsequent exports include the saved values. Unenrolled servers retain a source plan which is applied after explicit enrollment. If application fails, correct the issue and use existing **Match plans** to retry.
 5. Confirm the existing boot interface, installation profile and other requirements, then install normally. Ubuntu matches interfaces by MAC. First-boot and reboot acceptance check their addresses, prefix lengths and MTUs.
 

@@ -50,6 +50,11 @@ class QueryRoutes:
                 return self.respond(200, self.app.site_status_summary())
             if path == "/api/site/boot-network":
                 return self.respond(200, self.app.site_boot_network.view())
+            if path == "/api/monitoring":
+                return self.respond(200, self.app.monitoring.view())
+            if path == "/api/monitoring/status":
+                refresh = parse_qs(urlsplit(self.path).query).get("refresh") == ["1"]
+                return self.respond(200, self.app.monitoring.status(refresh=refresh))
             if path == "/api/local-inventory":
                 # HTTP-mode device registration does not need NICo Core; it refuses in NICo mode.
                 return self.respond(200, self.app.local_registry.view())
@@ -237,7 +242,11 @@ class QueryRoutes:
         files = {
             "/" + str(file.relative_to(self.app.static)): str(file.relative_to(self.app.static))
             for file in self.app.static.rglob("*")
-            if file.is_file() and file.suffix in (".html", ".js", ".css", ".svg")
+            if file.is_file()
+            and (
+                file.suffix in (".html", ".js", ".css", ".svg")
+                or (file.suffix == ".json" and file.parent == self.app.static / "dashboards")
+            )
         }
         files.update({"/": "live.html", "/index.html": "live.html"})
         # Existing asset URLs remain valid during an HTML/cache transition.
